@@ -77,6 +77,12 @@ EXPLANATIONS: dict[str, str] = {
         "nur und lernt weiter. An: Die Steuerung stellt die Sollwerte nach Kalender und Plan."
     ),
     "setback": "Temperatur, auf die Räume außerhalb von Terminen abgesenkt werden.",
+    "fit_window": (
+        "Über wie viele Tage Messpunkte die gemeinsame Anpassung rechnet (gespeichert werden bis zu 365 Tage). "
+        "Länger heißt: mehr unterschiedliche Wetterlagen und Heizvorgänge, aber auch ältere Gewohnheiten. "
+        "Welche Länge am genauesten vorhersagt, zeigt der Fenstervergleich (Attribut fenstervergleich der "
+        "Modellanpassung, wöchentlich oder per Dienst fenster_vergleichen)."
+    ),
     "global_status": (
         "Was die Steuerung gerade tut: 'Automatik aus' (nur beobachten und lernen), 'n Räume heizen' "
         "(Automatik an) oder der Stand eines Kalibrierlaufs. Das Attribut plan zeigt den aktuellen Heizplan."
@@ -96,7 +102,7 @@ EXPLANATIONS: dict[str, str] = {
         "voll ist) oder 'läuft'. Das Attribut zeigt die letzte Auswertung."
     ),
     "global_model_fit": (
-        "Mittlerer Fehler (K), mit dem das Modell bei der letzten täglichen Anpassung die gemessenen "
+        "Mittlerer Fehler (K), mit dem das Modell bei der letzten Anpassung (alle 12 h) die gemessenen "
         "Raumtemperaturen 30, 60 und 120 min voraus nachgerechnet hat. Unter 0,2 K gut, über 0,5 K stimmt "
         "das Modell noch nicht. Die Attribute zeigen je Raum die Unsicherheit der gelernten Werte, "
         "gamma (Ventilstellung → Wärme) und den Wärmeaustausch mit den Nachbarräumen; „tueren“: wie "

@@ -614,7 +614,9 @@ class ModelFitSensor(StatusEntity, SensorEntity):
     _attr_native_unit_of_measurement = UnitOfTemperature.KELVIN
     _attr_suggested_display_precision = 2
     _attr_icon = "mdi:chart-bell-curve"
-    _unrecorded_attributes = frozenset({"raeume", "pufferreserve_unsicherheit_prozent", "grenzen", "tueren"})
+    _unrecorded_attributes = frozenset(
+        {"raeume", "pufferreserve_unsicherheit_prozent", "grenzen", "tueren", "fenstervergleich"}
+    )
 
     @property
     def native_value(self) -> float | None:
@@ -629,6 +631,10 @@ class ModelFitSensor(StatusEntity, SensorEntity):
             "vorhersagen": fit.get("residuals"),
             "schritte": fit.get("iterations"),
             "neue_messpunkte": self._status.get("rows_pending"),
+            "fenster_tage": fit.get("fenster_tage"),
+            "archiv_tage": fit.get("archiv_tage"),
+            "archiv_messpunkte": fit.get("archiv_messpunkte"),
+            "fenstervergleich": fit.get("fenstervergleich"),
             "pufferreserve_unsicherheit_prozent": fit.get("e_buf_spread"),
             "raeume": fit.get("rooms"),
             "grenzen": fit.get("grenzen"),

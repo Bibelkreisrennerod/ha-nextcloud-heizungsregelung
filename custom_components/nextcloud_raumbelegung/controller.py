@@ -30,6 +30,7 @@ from datetime import datetime, timedelta
 from functools import partial
 import logging
 import math
+import os
 from typing import Any, Callable
 
 from homeassistant.components import persistent_notification
@@ -84,10 +85,11 @@ from .const import (
     SETPOINT_TOLERANCE,
     SOURCE_ALERT_AFTER,
 )
+from .archive import RowArchive
 from .history import ReplayResult, RoomSeries, Series, replay
 from .ids import room_unique_id
 from .homematic import climate_offsets
-from .learning import MODEL_VERSION, Learner, RoomSample, flow_share
+from .learning import COMPARE_MIN_DAYS, MODEL_VERSION, Learner, RoomSample, flow_share
 from .physics import PlantParams, PlantState, RoomParams, plant_step, solo_minutes, valve
 from .planning import (
     PlanResult,
@@ -104,7 +106,8 @@ from .targets import EventTags, Rule, RuleError, Target, event_target, parse_eve
 _LOGGER = logging.getLogger(__name__)
 STORE_VERSION = 1
 SAMPLE_HOURS = SAMPLE_INTERVAL.total_seconds() / 3600
-SAVE_EVERY = timedelta(minutes=30)  # Messpunkte hoechstens so oft speichern
+SAVE_EVERY = timedelta(minutes=30)  # nach normalen Messpunkten hoechstens so oft speichern
+ARCHIVE_SAVE_EVERY = timedelta(hours=3)  # Messpunkt-Archiv (eigene Datei) so oft schreiben
 HISTORY_DAYS = 14  # so weit zurueck aus dem Recorder lernen (er haelt meist 10 Tage)
 BOOTSTRAP_DELAY = 120  # s nach dem Start, damit alle Entitaeten geladen sind
 
@@ -124,6 +127,10 @@ def _float(hass: HomeAssistant, entity_id: str | None) -> float | None:
         return float(state.state)
     except ValueError:
         return None
+
+
+def _k(value: float | None) -> str:
+    return "–" if value is None else f"{value:.2f} K".replace(".", ",")
 
 
 def _room_key(name: str) -> str:
@@ -307,6 +314,10 @@ class HeatingController:
         self._history_running = False
         self._relearn = False  # nach Modellaenderung einmal neu aus der Historie lernen
         self._saved_at: datetime | None = None
+        self._archive_saved_at: datetime | None = None
+        self._archive_lock = asyncio.Lock()
+        self._compare_running = False
+        self._compare_tried_at: datetime | None = None
         self._fit_running = False
         self._fit_tried_at: datetime | None = None  # letzter Versuch (nach Fehlschlag nicht jede 5 min)
         self._unsub_bootstrap: Callable[[], None] | None = None
@@ -325,6 +336,7 @@ class HeatingController:
         except (TypeError, ValueError, KeyError) as err:
             _LOGGER.warning("Gelernte Werte nicht lesbar, beginne neu: %s", err)
             self.learner = Learner()
+        await self._async_load_archive()
         self._bootstrapped = bool(data.get("bootstrapped"))
         self.offset_log = data.get("offset_log") or {}
         if data.get("calibration"):
@@ -361,6 +373,60 @@ class HeatingController:
             self._unsub_bootstrap()
             self._unsub_bootstrap = None
         await self._store.async_save(self._data_to_store())
+        await self._async_save_archive(force=True)
+
+    # ------------------------------------------------------ Messpunkt-Archiv
+
+    @property
+    def _archive_path(self) -> str:
+        return self.hass.config.path(".storage", f"{DOMAIN}.{self.entry.entry_id}.messpunkte.gz")
+
+    async def _async_load_archive(self) -> None:
+        """Archiv der Messpunkte lesen (fehlt es, bleibt das aus den gelernten Werten)."""
+        path = self._archive_path
+
+        def load() -> RowArchive | None:
+            if not os.path.exists(path):
+                return None
+            with open(path, "rb") as file:
+                return RowArchive.from_bytes(file.read())
+
+        try:
+            archive = await self.hass.async_add_executor_job(load)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Messpunkt-Archiv nicht lesbar, beginne neu: %s", err)
+            return
+        if archive is not None:
+            self.learner.attach_archive(archive)
+        _LOGGER.debug("Messpunkt-Archiv: %s Messpunkte, %.1f Tage", len(self.learner.archive), self.learner.archive.days())
+
+    async def _async_save_archive(self, force: bool = False) -> None:
+        """Archiv schreiben, wenn es sich geaendert hat (alle ARCHIVE_SAVE_EVERY)."""
+        archive = self.learner.archive
+        now = dt_util.utcnow()
+        if not archive.changed:
+            return
+        if not force and self._archive_saved_at is not None and now - self._archive_saved_at < ARCHIVE_SAVE_EVERY:
+            return
+        if self._archive_lock.locked():
+            return
+        self._archive_saved_at = now
+        path = self._archive_path
+
+        def write() -> None:
+            blob = archive.to_bytes()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            temp = path + ".tmp"
+            with open(temp, "wb") as file:
+                file.write(blob)
+            os.replace(temp, path)
+
+        async with self._archive_lock:
+            try:
+                await self.hass.async_add_executor_job(write)
+            except OSError as err:
+                archive.changed = True
+                _LOGGER.warning("Messpunkt-Archiv nicht gespeichert: %s", err)
 
     def _data_to_store(self) -> dict[str, Any]:
         return {
@@ -955,7 +1021,73 @@ class HeatingController:
         retry = self._fit_tried_at is None or now - self._fit_tried_at >= timedelta(hours=1)
         if self.learner.fit_due(now) and not self._fit_running and retry:
             self.hass.async_create_task(self._async_fit(now, outside))
+        elif (
+            self.learner.compare_due(now)
+            and not self._fit_running
+            and not self._compare_running
+            and (self._compare_tried_at is None or now - self._compare_tried_at >= timedelta(hours=6))
+        ):
+            self.hass.async_create_task(self.async_compare_windows(now, notify_always=False))
         self._save(urgent=False)
+        self.hass.async_create_task(self._async_save_archive())
+
+    def _fit_window(self) -> float:
+        """Fenster der gemeinsamen Anpassung in Tagen (Einstellung)."""
+        return self.setting(None, "fit_window")
+
+    async def async_compare_windows(self, now: datetime | None = None, notify_always: bool = True) -> dict[str, Any] | None:
+        """Fenstervergleich: Mit welcher Fensterlaenge sagt das Modell die letzten
+        Tage am besten voraus? (Anpassung je Laenge ohne diese Tage, dann Pruefung
+        an ihnen.) Ergebnis im Sensor "Modellanpassung", Attribut fenstervergleich."""
+        if self._compare_running:
+            raise HomeAssistantError("Der Fenstervergleich läuft bereits.")
+        now = now or dt_util.utcnow()
+        self._compare_running = True
+        self._compare_tried_at = now
+        learner = self.learner
+        try:
+            plant = PlantParams(p_max_kw=self._boiler_nominal_kw())
+            prior = {room: PRIOR_PREHEAT_MIN for room in learner.rooms}
+            data = learner.prepare_compare(now, plant, prior, self.room_groups())
+            if data is None:
+                if notify_always:
+                    self._notify(
+                        "compare",
+                        "Fenstervergleich",
+                        "Noch zu wenige Messpunkte: nötig sind mindestens "
+                        f"{COMPARE_MIN_DAYS} Tage. Das Archiv hat {learner.archive.days():.1f} Tage.",
+                    )
+                return None
+            state = await self.hass.async_add_executor_job(learner.run_compare, data, now)
+            if learner is not self.learner:
+                return None
+            learner.compare_state = state
+            self._save()
+            best = state.get("bestes_fenster_tage")
+            current = self._fit_window()
+            lines = [
+                f"{r['tage']:g} Tage: beim Heizen {_k(r['heizen_k'])}, ohne Heizen {_k(r['ohne_heizen_k'])}"
+                for r in state.get("ergebnisse", [])
+            ]
+            _LOGGER.info("Fenstervergleich: %s", "; ".join(lines))
+            # automatisch nur melden, wenn ein anderes Fenster deutlich passt
+            if notify_always or (best is not None and abs(best - current) > 1):
+                if best is None:
+                    message = "Keine Anpassung möglich."
+                else:
+                    message = (
+                        f"Geprüft an den letzten {state['pruefzeitraum_tage']} Tagen, mittlerer Fehler 2 h voraus:\n"
+                        + "\n".join(lines)
+                        + f"\n\nAm genauesten: {best:g} Tage. Eingestellt ist das Anpassungsfenster "
+                        f"(Einstellung der Heizungssteuerung) auf {current:g} Tage."
+                    )
+                self._notify("compare", "Fenstervergleich", message)
+            return state
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("Fenstervergleich fehlgeschlagen")
+            return None
+        finally:
+            self._compare_running = False
 
     async def _async_fit(self, now: datetime, outside: float | None) -> None:
         """Gemeinsame Anpassung im Hintergrund rechnen und uebernehmen."""
@@ -967,7 +1099,7 @@ class HeatingController:
         try:
             plant = PlantParams(p_max_kw=self._boiler_nominal_kw())
             prior = {room: PRIOR_PREHEAT_MIN for room in learner.rooms}
-            data = learner.prepare_fit(now, plant, prior, self.room_groups())
+            data = learner.prepare_fit(now, plant, prior, self.room_groups(), days=self._fit_window())
             # Testlaeufe fuer die kaelteste Stunde der naechsten 24 h bewerten
             ahead = [v for t, v in self._forecast if now <= t <= now + timedelta(hours=24)]
             cold = min(ahead) if ahead else outside
@@ -1143,15 +1275,19 @@ class HeatingController:
                 PlantParams(p_max_kw=self._boiler_nominal_kw()),
                 boiler_power,
             )
+            # Das Archiv der Messpunkte bleibt (es reicht weiter zurueck als der
+            # Recorder); die gerade gelesenen Messpunkte fuellen nur Luecken
+            fresh.attach_archive(old.archive)
             self.learner = fresh
             self.gauge = None
             self._sample_at = None
             self._bootstrapped = True
             self._force_plan = True
-            if result.samples:
+            if result.samples or len(fresh.archive):
                 # alle Werte gemeinsam an die gelesene Historie anpassen
                 await self._async_fit(end, None)
             self._save()
+            await self._async_save_archive(force=True)
             cool = sum(s.cool_windows for s in fresh.rooms.values())
             heat = fresh.plant.episodes
             first = min((p[0][0] for r in rooms.values() for p in r.temps if p), default=None)
@@ -1692,6 +1828,20 @@ class HeatingController:
             "history": self.history.get(room, []),
         }
 
+    def _compare_summary(self) -> dict[str, Any] | None:
+        state = self.learner.compare_state
+        if not state:
+            return None
+        return {
+            "zeitpunkt": _local(datetime.fromtimestamp(state["time"], tz=dt_util.UTC)) if state.get("time") else None,
+            "pruefzeitraum_tage": state.get("pruefzeitraum_tage"),
+            "bestes_fenster_tage": state.get("bestes_fenster_tage"),
+            "fenster": [
+                {"tage": r["tage"], "heizen_k": r["heizen_k"], "ohne_heizen_k": r["ohne_heizen_k"]}
+                for r in state.get("ergebnisse", [])
+            ],
+        }
+
     def _fit_summary(self) -> dict[str, Any] | None:
         fit = self.learner.fit_state
         if not fit:
@@ -1722,6 +1872,10 @@ class HeatingController:
             "rms": fit.get("rms"),
             "zeitpunkt": _local(datetime.fromtimestamp(fit["time"], tz=dt_util.UTC)) if fit.get("time") else None,
             "rows": fit.get("rows"),
+            "fenster_tage": self._fit_window(),
+            "archiv_tage": round(self.learner.archive.days(), 1),
+            "archiv_messpunkte": len(self.learner.archive),
+            "fenstervergleich": self._compare_summary(),
             "residuals": fit.get("residuals"),
             "iterations": fit.get("iterations"),
             "e_buf_spread": percent("|e_buf"),

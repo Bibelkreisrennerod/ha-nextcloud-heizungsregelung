@@ -21,7 +21,7 @@ besten nachrechnet:
   deshalb auf den aktuellen Offset umgerechnet (gemessene Temperatur minus
   Offset damals plus Offset jetzt); Planung und Thermostat arbeiten in
   derselben Skala.
-- Nachgerechnet wird alle 30 min (bei mehr als 3 Tagen stuendlich) 30, 60 und 120 min
+- Nachgerechnet wird ab Starts alle 30 min (in langen Fenstern ausgeduennt) 30, 60 und 120 min
   voraus, mit den gemessenen Ventilstellungen. Das ist genau die Vorhersage,
   die die Planung braucht.
 - Verfahren: Levenberg-Marquardt (gewichtete kleinste Quadrate). Vorwissen
@@ -51,8 +51,12 @@ from .physics import Delay, PlantParams, PlantState, RoomParams, hold_opening, p
 STEP_H = 5 / 60  # Abstand der Messpunkte (h)
 HORIZONS = (6, 12, 24)  # Messpunkte voraus: 30, 60, 120 min
 START_EVERY = 6  # alle 30 min ein Vorhersagestart
-START_EVERY_LONG = 12  # ueber mehr als 3 Tage stuendlich: halbe Rechenzeit (10 Tage etwa 20 s)
-LONG_ROWS = 3 * 288
+# Hoechstens so viele Vorhersagestarts je Raum und Anpassung (mit bzw. ohne
+# Heizen). Laengere Fenster (bis 90 Tage) werden gleichmaessig ausgeduennt;
+# die Rechenzeit haengt so kaum von der Fensterlaenge ab. Starts mit Heizen
+# sind seltener und fuer die Planung wichtiger, sie werden zuletzt ausgeduennt.
+MAX_HEAT_STARTS = 250
+MAX_IDLE_STARTS = 250
 WARMUP = 18  # Messpunkte Vorgeschichte (90 min) fuer Totzeit und Traegheit
 SIGMA_ASSUMED = 0.2  # K, Massstab der Residuen waehrend der Anpassung
 SIGMA_MIN = 0.15  # K, so genau kann ein Modell die Raumtemperatur hoechstens treffen
@@ -234,10 +238,14 @@ def _logdet(matrix: list[list[float]]) -> float | None:
 class _Model:
     """Rechnet die gespeicherten Messpunkte mit einem Parametersatz nach."""
 
-    def __init__(self, data: FitInput, names: list[Name]) -> None:
+    def __init__(self, data: FitInput, names: list[Name], since: float | None = None, thin: bool = True) -> None:
+        """since: nur Vorhersagen ab diesem Zeitpunkt (Pruefzeitraum), die
+        Messpunkte davor dienen als Vorgeschichte. thin: Starts ausduennen."""
         self.data = data
         self.names = names
         self.rows = data.rows
+        self.since = since
+        self.thin = thin
         self.rooms = sorted({n[0] for n in names if n[0] is not None})
         n = len(self.rows)
         # Luecken (Home Assistant aus): dort beginnt ein neuer Abschnitt
@@ -333,10 +341,7 @@ class _Model:
         neighbors = self.neighbors.get(room) if params.k > 0 else None
         doors = self.doors.get(self.group.get(room, ""), None)
         heat_from = HEATING_SHARE * self.data.tops.get(room, 1.0)
-        every = START_EVERY if n <= LONG_ROWS else START_EVERY_LONG
-        for s in range(0, n - 1, every):
-            if temps[s] is None or self.outside[s] is None or valves[s] is None:
-                continue
+        for s in self.starts(room):
             temp = temps[s]
             # Totzeit und Traegheit mit der Vorgeschichte fuellen (bis WARMUP
             # Messpunkte zurueck), sonst saehe ein gerade geoeffnetes Ventil so
@@ -367,6 +372,36 @@ class _Model:
                     value = (temp - temps[i + 1]) / SIGMA_ASSUMED
                     out.append((s, value) if with_start else value)
         return out
+
+    def starts(self, room: str) -> list[int]:
+        """Vorhersagestarts eines Raums (alle 30 min, ausgeduennt; haengt nur
+        von den Messungen ab, nicht von den Werten)."""
+        cache = self.__dict__.setdefault("_starts", {})
+        if room in cache:
+            return cache[room]
+        temps, valves = self.series[room]
+        n = len(self.rows)
+        heat_from = HEATING_SHARE * self.data.tops.get(room, 1.0)
+        heat, idle = [], []
+        for s in range(0, n - 1, START_EVERY):
+            if temps[s] is None or self.outside[s] is None or valves[s] is None:
+                continue
+            if self.since is not None and self.rows[s]["t"] < self.since:
+                continue
+            ahead = valves[s : s + CHECK_HORIZON]
+            (heat if any(v is not None and v >= heat_from for v in ahead) else idle).append(s)
+        if self.thin:
+            heat = self._thinned(heat, MAX_HEAT_STARTS)
+            idle = self._thinned(idle, MAX_IDLE_STARTS)
+        cache[room] = sorted(heat + idle)
+        return cache[room]
+
+    def _thinned(self, starts: list[int], limit: int) -> list[int]:
+        """Gleichmaessig zufaellig ausduennen, reproduzierbar (Zufall aus der Uhrzeit des Starts)."""
+        if len(starts) <= limit:
+            return starts
+        keep = limit / len(starts)
+        return [s for s in starts if (int(self.rows[s]["t"]) // 300 * 2654435761) % 4294967296 < keep * 4294967296]
 
     def flow_residuals(self, shares: list[float]) -> list[float]:
         if self.measured_share is None:
@@ -605,20 +640,7 @@ def fit(data: FitInput) -> FitResult | None:
     # denselben Gleichungen, Nachbarn, Tueren und Versorgungsanteilen wie die
     # Anpassung (bis 0.6 rechnete die Pruefung ohne Nachbarn und mit einem
     # anderen Pufferstand und lag deshalb beim Heizen um mehrere Kelvin daneben)
-    rooms_final, e_buf_final = model.params(vector)
-    shares_final = model.shares(rooms_final, e_buf_final)
-    check = {}
-    for room in rooms:
-        heat, idle = [], []
-        for _s, k, error, heated in model.room_residuals(room, rooms_final[room], shares_final, detail=True):
-            if k == CHECK_HORIZON:
-                (heat if heated else idle).append(abs(error))
-        check[room] = {
-            "idle": round(sum(idle) / len(idle), 3) if idle else None,
-            "idle_n": len(idle),
-            "heat": round(sum(heat) / len(heat), 3) if heat else None,
-            "heat_n": len(heat),
-        }
+    check = _check(model, vector)
     doors = {}
     for group in groups:
         series = model.doors[group]
@@ -642,6 +664,42 @@ def fit(data: FitInput) -> FitResult | None:
         end=data.rows[-1]["t"],
         extra={"limits": limits, "doors": doors, "check": check},
     )
+
+
+def _check(model: _Model, vector: list[float]) -> dict[str, dict[str, Any]]:
+    """Mittlerer Fehler je Raum 2 h voraus, getrennt mit und ohne Heizen."""
+    rooms, e_buf = model.params(vector)
+    shares = model.shares(rooms, e_buf)
+    result = {}
+    for room in model.rooms:
+        heat, idle = [], []
+        for _s, k, error, heated in model.room_residuals(room, rooms[room], shares, detail=True):
+            if k == CHECK_HORIZON:
+                (heat if heated else idle).append(abs(error))
+        result[room] = {
+            "idle": round(sum(idle) / len(idle), 3) if idle else None,
+            "idle_n": len(idle),
+            "heat": round(sum(heat) / len(heat), 3) if heat else None,
+            "heat_n": len(heat),
+        }
+    return result
+
+
+def evaluate(data: FitInput, values: dict[Name, float], since: float) -> dict[str, dict[str, Any]]:
+    """Angepasste Werte an Messpunkten pruefen, die nicht in der Anpassung waren.
+
+    Vorhersagen 2 h voraus ab 'since' (alle 30 min, nicht ausgeduennt); die
+    Messpunkte davor sind nur Vorgeschichte. Tueren gelten als offen (der
+    Tuerzustand wird im Pruefzeitraum nicht geschaetzt; fuer alle verglichenen
+    Fenster gleich). Fuer den Fenstervergleich.
+    """
+    rooms = sorted({r for r, _ in values if r is not None} & {room for row in data.rows for room in row["r"]})
+    names = [name for name in values if name[0] is None or name[0] in rooms]
+    if not rooms or (None, "e_buf") not in values:
+        return {}
+    model = _Model(data, names, since=since, thin=False)
+    vector = [_to_internal(k, values[(r, k)]) for r, k in names]
+    return _check(model, vector)
 
 
 def forget(info: dict[Name, dict[Name, float]], days: float) -> dict[Name, dict[Name, float]]:

@@ -32,6 +32,7 @@ kalibrierlauf:
           unit_of_measurement: h
 kalibrierlauf_abbrechen:
 aus_historie_lernen:
+fenster_vergleichen:
 offset_nachtragen:
   fields:
     raum:

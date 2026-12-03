@@ -72,6 +72,10 @@ class Services:
 class Hass:
     def __init__(s):
         s.states=States(); s.services=Services(s); s.setpoints={}; s.modes={}; s.outside=0.0
+        # Konfigurationsordner (Messpunkt-Archiv): frisches temporaeres Verzeichnis je Lauf
+        import os, tempfile, types
+        base=tempfile.mkdtemp(prefix="nr_config_")
+        s.config=types.SimpleNamespace(path=lambda *p: os.path.join(base,*p))
     def async_create_task(s,c):
         import asyncio
         return asyncio.ensure_future(c)
