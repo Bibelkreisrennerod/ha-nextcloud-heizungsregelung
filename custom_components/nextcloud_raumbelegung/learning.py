@@ -22,11 +22,14 @@ Fenster:
   macht Pufferreserve und Leistungsbedarf viel genauer bestimmbar als die
   Raumtemperaturen allein.
 - Kessel-Anlaufzeit und -Leistung aus StokerCloud.
-- Vorhersagegüte: Alle 30 Minuten wird der Verlauf der letzten 2 Stunden aus
-  dem Startwert mit den gemessenen Ventilstellungen nachgerechnet und mit
-  der Messung verglichen. Ein Raum gilt als kalibriert, wenn genug Ruhe- und
-  Heizfenster ausgewertet sind und der mittlere Fehler unter 0,5 K liegt;
-  bis dahin bleibt der Sicherheitsfaktor bei mindestens 1,25.
+- Vorhersageguete: Bei jeder gemeinsamen Anpassung (alle 12 h, ueber alle
+  gespeicherten Messpunkte bis 10 Tage) wird alle 30 bis 60 min der Verlauf der
+  naechsten 2 Stunden mit dem angepassten Modell nachgerechnet, genau wie in
+  der Anpassung (Nachbarraeume, Tueren, Versorgungsanteil mit gemessener
+  Kesselleistung). Ein Raum gilt als kalibriert, wenn genug Fenster
+  ausgewertet sind und der mittlere Fehler ohne Heizen unter 0,5 K, beim
+  Heizen unter 0,75 K liegt (bei 3 bis 6 K/h Aufheizrate etwa 10 bis 15 min
+  Zeitfehler); bis dahin bleibt der Sicherheitsfaktor bei mindestens 1,25.
 - Ventilkennlinie: Ventilstellung ueber der Abweichung Soll minus Ist, je
   Raum aus den gemeldeten Ventilstellungen (ab 10 min nach einer
   Sollwertaenderung), monoton geglaettet. Die Schwellen fuer "Ventil offen"
@@ -65,6 +68,10 @@ from .physics import (
 )
 
 SAMPLE = timedelta(minutes=5)
+# Stand der Modellrechnung; aeltere gespeicherte Werte werden beim Start einmal
+# verworfen und neu aus der Historie gelernt. 7: Anpassung ueber das ganze
+# Fenster mit festem Vorwissen, Pruefung "kalibriert" mit dem Modell der Anpassung.
+MODEL_VERSION = 7
 DECAY = 0.9998  # je Messpunkt, Halbwertszeit ~ 12 Tage
 COOL_WINDOW = 12  # Messpunkte (60 min)
 HEAT_WINDOW = 3  # Messpunkte (15 min)
@@ -96,22 +103,20 @@ PRIOR_D = 0.15  # Totzeit-Startwert (h)
 LAMBDA_D = 2.0  # Startwert zaehlt wie zwei gemessene Heizbeginne
 DEAD_MAX = 1.5  # groesste plausible Totzeit (h)
 RISE = 0.3  # Anstieg (K), ab dem die Waerme als angekommen gilt
-CHECK_SPAN = 24  # Messpunkte (2 h) je Vorhersagepruefung
-CHECK_EVERY = 6  # alle 30 min pruefen
-CHECK_ALPHA = 0.1  # Gewicht einer neuen Pruefung im gleitenden Mittel
-CALIBRATED_ERROR = 0.5  # K
-CALIBRATED_IDLE = 24  # Ruhefenster (12 h)
-CALIBRATED_HEAT = 8  # Heizfenster (4 h)
+CALIBRATED_ERROR = 0.5  # K, mittlerer Fehler 2 h voraus ohne Heizen
+CALIBRATED_HEAT_ERROR = 0.75  # K, beim Heizen (Fuehler am Heizkoerper, 0,1 K Aufloesung)
+CALIBRATED_IDLE = 24  # mindestens so viele Vorhersagen ohne Heizen
+CALIBRATED_HEAT = 8  # ... und mit Heizen
 SAFETY_UNCALIBRATED = 1.25
 FLOW_ROOM = 20.0  # Bezug fuer die Heizkoerperleistung (Grad)
 FLOW_MIN_SPAN = 15.0  # Vorlauf bei vollem Puffer muss so weit ueber FLOW_ROOM liegen
 FLOW_WEIGHT = 2.0  # Gewicht des Vorlaufs gegenueber den Raumtemperaturen
 FLOW_DECAY = 0.02  # K je Messpunkt (~6 K am Tag): so schnell vergisst der Bezug "Puffer voll"
 FLOW_VERSION = 2  # 2: Vorlauf nur noch von einem eigenen Sensor, nicht aus der Kesseltemperatur
-FIT_MIN_ROWS = 72  # gemeinsame Anpassung ab 6 h neuer Messpunkte
-FIT_EVERY = timedelta(hours=20)
+FIT_MIN_ROWS = 72  # gemeinsame Anpassung ab 6 h Messpunkten
+FIT_EVERY = timedelta(hours=12)
 FIT_QUIET = timedelta(hours=2)  # nur in Ruhe, damit keine Heizphase zerschnitten wird
-ROWS_MAX = 10 * 288  # hoechstens 10 Tage Messpunkte bis zur naechsten Anpassung
+ROWS_MAX = 10 * 288  # Fenster der gemeinsamen Anpassung: die letzten 10 Tage
 Z_95 = 1.65  # einseitiges 95-%-Quantil der Normalverteilung
 
 
@@ -232,9 +237,6 @@ class Learner:
         self._closed_since: dict[str, datetime | None] = {}
         self._open_since: dict[str, datetime | None] = {}
         self._dead: dict[str, tuple[datetime, float]] = {}  # laufende Totzeitmessung: (Oeffnung, Temperatur)
-        # Verlauf je Raum fuer die Vorhersagepruefung: (Temp, Ventil, aussen, Versorgungsanteil)
-        self._track: dict[str, deque[tuple[float | None, float | None, float | None, float]]] = {}
-        self._track_count = 0
         self._episode: dict[str, Any] | None = None
         self._last_episode_end: datetime | None = None
         self._flow_full: float | None = data.get("flow_full")
@@ -247,6 +249,8 @@ class Learner:
             for row in self._rows:
                 row["f"] = None
         self.fit_state: dict[str, Any] | None = data.get("fit")
+        # Ein neuer Lerner rechnet schon nach dem aktuellen Modell
+        self.model_version: int = data.get("model_version", 0) if data else MODEL_VERSION
         self._rows_lock = threading.Lock()
         self._quiet_since: datetime | None = None  # seit wann kein Raum aufheizt (Ventile < VALVE_OPEN)
         # Sollwert, seit wann, ob es ein Aufheizvorgang ist, wann der Sollwert erreicht war
@@ -262,6 +266,7 @@ class Learner:
             "flow_version": FLOW_VERSION,
             "rows": rows,
             "fit": self.fit_state,
+            "model_version": self.model_version,
         }
 
     # ------------------------------------------------------------ Parameter
@@ -381,13 +386,13 @@ class Learner:
         return value
 
     def calibrated(self, room: str) -> bool:
-        """Sagt das Modell den Raum genau genug voraus?"""
+        """Sagt das Modell den Raum genau genug voraus (2 h voraus, letzte Anpassung)?"""
         stats = self.room_stats(room)
         return (
             stats.err_idle_n >= CALIBRATED_IDLE
             and stats.err_heat_n >= CALIBRATED_HEAT
             and stats.err_idle is not None and stats.err_idle < CALIBRATED_ERROR
-            and stats.err_heat is not None and stats.err_heat < CALIBRATED_ERROR
+            and stats.err_heat is not None and stats.err_heat < CALIBRATED_HEAT_ERROR
         )
 
     def add_ratio(self, room: str, actual_minutes: float, predicted_minutes: float) -> None:
@@ -475,14 +480,9 @@ class Learner:
                 else:
                     self._open_since[name] = None
             params = self.room_params(name, prior_minutes.get(name, 120.0))
-            track = self._track.setdefault(name, deque(maxlen=CHECK_SPAN + 1))
-            track.append((sample.temp, sample.valve, outside, 1.0 if share is None else share))
-            if self._track_count % CHECK_EVERY == 0:
-                self._check(stats, track, params)
             self._cooling(name, stats, window)
             self._deadtime(name, stats, window, params, outside)
             gains[name] = self._gain(window, params, self._open_since.get(name))
-        self._track_count += 1
         self._store_row(now, rooms, outside, flow, boiler)
         self._episode_step(
             now, rooms, gains, buffer_fraction, boiler_kw, plant, prior_minutes, calibration, flow, tops
@@ -506,11 +506,6 @@ class Learner:
             shifted = [replace(s, temp=None if s.temp is None else s.temp + delta) for s in window]
             window.clear()
             window.extend(shifted)
-        track = self._track.get(name)
-        if track:
-            shifted_track = [(None if t is None else t + delta, *rest) for t, *rest in track]
-            track.clear()
-            track.extend(shifted_track)
 
     # ------------------------------------------------- gemeinsame Anpassung
 
@@ -574,23 +569,26 @@ class Learner:
         with self._rows_lock:
             rows = list(self._rows)
         names = sorted({room for row in rows for room in row["r"]})
+        # Vorwissen nur aus Physik und Einzelschaetzungen, nicht aus der letzten
+        # Anpassung: deren Messpunkte sind im Fenster ohnehin wieder dabei
         prior_mean: dict[estimation.Name, float] = {}
-        fitted_values = (self.fit_state or {}).get("values") or {}
         for room in names:
-            params = self.room_params(room, prior_minutes.get(room, 120.0))
-            for key in ("a", "b", "d", "tau", "w"):
+            params = self._single_params(room, prior_minutes.get(room, 120.0))
+            for key in ("a", "b", "d"):
                 prior_mean[(room, key)] = getattr(params, key)
-            prior_mean[(room, "gamma")] = fitted_values.get(f"{room}|gamma", estimation.PRIOR_GAMMA)
-            prior_mean[(room, "k")] = fitted_values.get(f"{room}|k", estimation.PRIOR_K)
-        prior_mean[(None, "e_buf")] = self.plant_params(plant_base).e_buf
-        prior_info = None
-        if self.fit_state and self.fit_state.get("info"):
-            days = (now.timestamp() - self.fit_state["time"]) / 86400
-            prior_info = estimation.forget(_info_from_json(self.fit_state["info"]), days)
+            prior_mean[(room, "tau")] = PRIOR_TAU
+            prior_mean[(room, "w")] = self._w_prior(room)
+            prior_mean[(room, "gamma")] = estimation.PRIOR_GAMMA
+            prior_mean[(room, "k")] = estimation.PRIOR_K
+        prior_mean[(None, "e_buf")] = PlantParams().e_buf
+        fitted_values = (self.fit_state or {}).get("values") or {}
+        start = {_name(key): value for key, value in fitted_values.items()} or None
         return estimation.FitInput(
             rows=rows,
             prior_mean=prior_mean,
-            prior_info=prior_info,
+            prior_info=None,
+            start=start,
+            tops={room: top_opening(self.curve(room)) for room in names},
             t_start=self.plant_params(plant_base).t_start,
             flow_full=self._flow_full,
             flow_room=FLOW_ROOM,
@@ -655,13 +653,20 @@ class Learner:
             "experiments": experiments,
             "limits": result.extra.get("limits", []),
             "doors": result.extra.get("doors", {}),
+            "check": result.extra.get("check", {}),
         }
 
     def apply_fit(self, state: dict[str, Any]) -> None:
-        """Ergebnis uebernehmen; die verwendeten Messpunkte sind damit verbraucht."""
+        """Ergebnis uebernehmen.
+
+        Die Messpunkte bleiben (bis ROWS_MAX) gespeichert: die naechste
+        Anpassung rechnet wieder ueber das ganze Fenster.
+        """
         self.fit_state = state
-        with self._rows_lock:
-            self._rows = [row for row in self._rows if row["t"] > state["end"]]
+        for room, check in (state.get("check") or {}).items():
+            stats = self.room_stats(room)
+            stats.err_idle, stats.err_idle_n = check.get("idle"), check.get("idle_n", 0)
+            stats.err_heat, stats.err_heat_n = check.get("heat"), check.get("heat_n", 0)
 
     def _curve_sample(self, name: str, stats: RoomStats, sample: RoomSample, now: datetime) -> None:
         """Ventilstellung zur Abweichung Soll minus Ist in die Kennlinie eintragen.
@@ -700,26 +705,6 @@ class Learner:
         for index, weight in parts:
             stats.cv[index] += weight * sample.valve
             stats.cw[index] += weight
-
-    def _check(self, stats: RoomStats, track: deque, params: RoomParams) -> None:
-        """Die letzten 2 Stunden aus dem Startwert nachrechnen und mit der Messung vergleichen."""
-        if len(track) < CHECK_SPAN + 1:
-            return
-        if any(t is None or v is None or o is None for t, v, o, _ in track):
-            return
-        hours = SAMPLE.total_seconds() / 3600
-        first = track[0]
-        temp = first[0]
-        delay = Delay(params.d, hours, params.heat(first[1]) * first[3], params.tau)
-        for t, v, o, s in list(track)[:-1]:
-            temp = room_step(temp, params, delay.push(params.heat(v) * s), o, hours)
-        error = abs(temp - track[-1][0])
-        if any(v >= 0.3 * top_opening(params.curve) for _, v, _, _ in track):
-            stats.err_heat = error if stats.err_heat is None else (1 - CHECK_ALPHA) * stats.err_heat + CHECK_ALPHA * error
-            stats.err_heat_n += 1
-        else:
-            stats.err_idle = error if stats.err_idle is None else (1 - CHECK_ALPHA) * stats.err_idle + CHECK_ALPHA * error
-            stats.err_idle_n += 1
 
     def _outside_mean(self, start: datetime, end: datetime) -> float | None:
         values = [o for t, o, _ in self._outside if start <= t <= end and o is not None]

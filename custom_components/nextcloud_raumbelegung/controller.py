@@ -87,7 +87,7 @@ from .const import (
 from .history import ReplayResult, RoomSeries, Series, replay
 from .ids import room_unique_id
 from .homematic import climate_offsets
-from .learning import Learner, RoomSample, flow_share
+from .learning import MODEL_VERSION, Learner, RoomSample, flow_share
 from .physics import PlantParams, PlantState, RoomParams, plant_step, solo_minutes, valve
 from .planning import (
     PlanResult,
@@ -304,6 +304,7 @@ class HeatingController:
         self.offset_log: dict[str, list[list]] = {}
         self._learning_history = False  # Live-Messung pausiert (Historie wird gelesen)
         self._history_running = False
+        self._relearn = False  # nach Modellaenderung einmal neu aus der Historie lernen
         self._fit_running = False
         self._fit_tried_at: datetime | None = None  # letzter Versuch (nach Fehlschlag nicht jede 5 min)
         self._unsub_bootstrap: Callable[[], None] | None = None
@@ -332,16 +333,20 @@ class HeatingController:
             except (KeyError, TypeError, ValueError):
                 self.calibration = None
         self._unsub = async_track_time_interval(self.hass, self._async_tick, CONTROL_INTERVAL)
-        if not self._bootstrapped:
+        self._relearn = self._bootstrapped and self.learner.model_version < MODEL_VERSION
+        if not self._bootstrapped or self._relearn:
             # Beim ersten Start aus der Historie lernen; bis dahin nicht live messen,
-            # damit die Messpunkte in zeitlicher Reihenfolge ankommen.
+            # damit die Messpunkte in zeitlicher Reihenfolge ankommen. Nach einer
+            # Aenderung am Modell (MODEL_VERSION) einmal neu aus der Historie lernen:
+            # die alten Werte stammen aus einer anderen Rechnung.
             self._learning_history = True
             self._unsub_bootstrap = async_call_later(self.hass, BOOTSTRAP_DELAY, self._async_bootstrap)
 
     async def _async_bootstrap(self, _now: datetime) -> None:
         self._unsub_bootstrap = None
         try:
-            await self.async_learn_from_history(reset=False)
+            await self.async_learn_from_history(reset=self._relearn)
+            self._relearn = False
         except Exception:  # noqa: BLE001
             _LOGGER.exception("Lernen aus der Historie fehlgeschlagen")
             self._learning_history = False
@@ -1043,9 +1048,11 @@ class HeatingController:
                 )
                 for room in sources
             }
+            # Kesselleistung (eigener Sensor, Prozent der Nennleistung)
+            boiler_id = registry.async_get_entity_id("sensor", DOMAIN, room_unique_id(self.entry, None, "boiler_power"))
             entity_ids = sorted(
                 {e for climates, valves in sources.values() for e in climates + valves}
-                | {e for e in (outside_id, flow_id) if e}
+                | {e for e in (outside_id, flow_id, boiler_id) if e}
                 | {e for pair in offset_ids.values() for e in pair if e}
             )
             if not entity_ids:
@@ -1097,6 +1104,7 @@ class HeatingController:
             }
             outside = series(outside_id, None if outside_id.startswith("sensor.") else "temperature")
             flow = series(flow_id)
+            boiler_power = series(boiler_id) if boiler_id else []
             fresh = Learner()
             old = self.learner
             for room, (_climates, valves) in sources.items():
@@ -1107,7 +1115,16 @@ class HeatingController:
                     stats.ratios, stats.cycles = list(previous.ratios), previous.cycles
             prior = {room: PRIOR_PREHEAT_MIN for room in sources}
             result = await self.hass.async_add_executor_job(
-                replay, fresh, rooms, outside, flow, start, end, prior, PlantParams(p_max_kw=self._boiler_nominal_kw())
+                replay,
+                fresh,
+                rooms,
+                outside,
+                flow,
+                start,
+                end,
+                prior,
+                PlantParams(p_max_kw=self._boiler_nominal_kw()),
+                boiler_power,
             )
             self.learner = fresh
             self.gauge = None
@@ -1649,7 +1666,9 @@ class HeatingController:
             "boiler_kw": plant.p_max_kw,
             "safety": self.learner.safety(room),
             "cool_windows": stats.cool_windows,
-            "heat_windows": stats.heat_windows,
+            # Grundlage der Aufheizrate: seit der gemeinsamen Anpassung die
+            # Vorhersagen mit Heizen, nicht mehr nur die (oft verworfenen) Heizphasen
+            "heat_windows": max(stats.heat_windows, stats.err_heat_n),
             "w_measured": stats.sw_w >= 0.8,
             "learned_cycles": stats.cycles,
             "manual_until": state.manual_until,

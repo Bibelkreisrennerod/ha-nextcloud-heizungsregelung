@@ -60,13 +60,16 @@ EXPLANATIONS: dict[str, str] = {
         "noch nach (Speicherwirkung von Wasser und Heizkörper)."
     ),
     "prediction_error": (
-        "Alle 30 min rechnet die Steuerung die letzten 2 Stunden mit dem Modell nach und vergleicht mit der "
-        "Messung. Angezeigt ist der mittlere Fehler in K. Unter 0,5 K (nach mindestens 12 h ohne und 4 h mit "
-        "Heizen) gilt das Modell des Raums als kalibriert."
+        "Bei jeder Modellanpassung (alle 12 h, über die letzten 10 Tage) rechnet die Steuerung alle 30 "
+        "bis 60 min 2 Stunden voraus, mit den gemessenen Ventilstellungen, Nachbarräumen und Kesselleistung, "
+        "und vergleicht mit der Messung. Angezeigt ist der mittlere Fehler in K beim Heizen (Attribute: ohne "
+        "und mit Heizen). Kalibriert unter 0,5 K ohne und 0,75 K mit Heizen, nach mindestens 24 Vorhersagen "
+        "ohne und 8 mit Heizen."
     ),
     "calibrated": (
-        "An, wenn der Vorhersagefehler unter 0,5 K liegt, gemessen über mindestens 12 Stunden ohne und "
-        "4 Stunden mit Heizen. Solange nicht kalibriert, plant die Steuerung vorsichtiger."
+        "An, wenn das Modell den Raum 2 Stunden voraus genau genug trifft: im Mittel unter 0,5 K ohne Heizen "
+        "und unter 0,75 K beim Heizen (etwa 10 bis 15 min Zeitfehler), ausgewertet über die letzten 10 Tage. "
+        "Solange nicht kalibriert, plant die Steuerung vorsichtiger."
     ),
     # Anlage
     "global_automatic": (
