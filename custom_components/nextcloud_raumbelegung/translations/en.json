@@ -67,6 +67,9 @@
       },
       "setback": {
         "name": "Setback temperature"
+      },
+      "fit_window": {
+        "name": "Fit window"
       }
     },
     "switch": {
@@ -227,6 +230,10 @@
           "description": "List of {ab: time, offset: K}; each offset applies from its time until the next."
         }
       }
+    },
+    "fenster_vergleichen": {
+      "name": "Compare fit windows",
+      "description": "Checks which fit window length (7, 14, 30, 60, 90 days, as far as data exists) predicts the last 3 days best. Each length is fitted without these 3 days and tested on them. The result is sent as a notification and stored in the fenstervergleich attribute of the model fit sensor. Takes a few minutes."
     }
   }
 }

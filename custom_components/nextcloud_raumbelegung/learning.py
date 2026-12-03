@@ -49,10 +49,10 @@ from collections import deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 import math
-import threading
 from typing import Any
 
 from . import estimation
+from .archive import ARCHIVE_DAYS, RowArchive
 
 from .physics import (
     CURVE_DEV,
@@ -116,7 +116,11 @@ FLOW_VERSION = 2  # 2: Vorlauf nur noch von einem eigenen Sensor, nicht aus der 
 FIT_MIN_ROWS = 72  # gemeinsame Anpassung ab 6 h Messpunkten
 FIT_EVERY = timedelta(hours=12)
 FIT_QUIET = timedelta(hours=2)  # nur in Ruhe, damit keine Heizphase zerschnitten wird
-ROWS_MAX = 10 * 288  # Fenster der gemeinsamen Anpassung: die letzten 10 Tage
+FIT_WINDOW_DAYS = 30  # Fenster der gemeinsamen Anpassung (Einstellung "Anpassungsfenster")
+COMPARE_WINDOWS = (7, 14, 30, 60, 90)  # Fenstervergleich: diese Laengen in Tagen
+COMPARE_TEST_DAYS = 3  # ... gepruefte an den letzten so vielen Tagen, die keines der Fenster enthaelt
+COMPARE_EVERY = timedelta(days=7)
+COMPARE_MIN_DAYS = COMPARE_WINDOWS[0] + COMPARE_TEST_DAYS
 Z_95 = 1.65  # einseitiges 95-%-Quantil der Normalverteilung
 
 
@@ -240,34 +244,43 @@ class Learner:
         self._episode: dict[str, Any] | None = None
         self._last_episode_end: datetime | None = None
         self._flow_full: float | None = data.get("flow_full")
-        # Messpunkte seit der letzten gemeinsamen Anpassung und deren Ergebnis
-        self._rows: list[dict[str, Any]] = list(data.get("rows") or [])
+        # Alle Messpunkte (bis ARCHIVE_DAYS); bis 0.7.0 standen sie als Liste
+        # "rows" in den gelernten Werten, seit 0.7.1 in einer eigenen Datei
+        self.archive = RowArchive()
+        legacy = list(data.get("rows") or [])
         if data.get("flow_version") != FLOW_VERSION:
             # Bis 0.5.x stand im "Vorlauf" die Kesseltemperatur aus StokerCloud:
             # kein Vorlauf an den Heizkoerpern, also verwerfen
             self._flow_full = None
-            for row in self._rows:
+            for row in legacy:
                 row["f"] = None
+        self.archive.merge(legacy)
         self.fit_state: dict[str, Any] | None = data.get("fit")
+        self.compare_state: dict[str, Any] | None = data.get("compare")
         # Ein neuer Lerner rechnet schon nach dem aktuellen Modell
         self.model_version: int = data.get("model_version", 0) if data else MODEL_VERSION
-        self._rows_lock = threading.Lock()
         self._quiet_since: datetime | None = None  # seit wann kein Raum aufheizt (Ventile < VALVE_OPEN)
         # Sollwert, seit wann, ob es ein Aufheizvorgang ist, wann der Sollwert erreicht war
         self._setpoint: dict[str, tuple[float, datetime, bool, datetime | None]] = {}
 
     def to_dict(self) -> dict:
-        with self._rows_lock:
-            rows = list(self._rows)
+        """Gelernte Werte (ohne Messpunkte; die stehen im Archiv, siehe attach_archive)."""
         return {
             "rooms": {name: stats.to_dict() for name, stats in self.rooms.items()},
             "plant": self.plant.to_dict(),
             "flow_full": self._flow_full,
             "flow_version": FLOW_VERSION,
-            "rows": rows,
             "fit": self.fit_state,
+            "compare": self.compare_state,
             "model_version": self.model_version,
         }
+
+    def attach_archive(self, archive: RowArchive) -> None:
+        """Gespeichertes Archiv uebernehmen; Messpunkte, die nur der Lerner
+        kannte (alte Liste "rows", gerade aus der Historie gelesene), kommen dazu."""
+        archive.merge(self.archive.rows())
+        archive.trim(ARCHIVE_DAYS)
+        self.archive = archive
 
     # ------------------------------------------------------------ Parameter
 
@@ -536,9 +549,8 @@ class Learner:
                 if s.temp is not None
             },
         }
-        with self._rows_lock:
-            self._rows.append(row)
-            del self._rows[:-ROWS_MAX]
+        if self.archive.append(row) and len(self.archive) % 288 == 0:
+            self.archive.trim(ARCHIVE_DAYS)
 
     def sigma(self, room: str) -> dict[str, float] | None:
         """Unsicherheit der angepassten Werte eines Raums (log bzw. Stunden bei d)."""
@@ -550,11 +562,13 @@ class Learner:
 
     @property
     def rows_pending(self) -> int:
-        return len(self._rows)
+        """Messpunkte seit der letzten Anpassung."""
+        end = (self.fit_state or {}).get("end")
+        return len(self.archive) if end is None else self.archive.count_since(end + 1)
 
     def fit_due(self, now: datetime) -> bool:
-        """Ist eine gemeinsame Anpassung faellig (genug neue Messpunkte, Ruhe)?"""
-        if len(self._rows) < FIT_MIN_ROWS or self._episode is not None:
+        """Ist eine gemeinsame Anpassung faellig (genug Messpunkte, Ruhe)?"""
+        if len(self.archive) < FIT_MIN_ROWS or self._episode is not None:
             return False
         if self.quiet_for(now) < FIT_QUIET:
             return False
@@ -567,10 +581,15 @@ class Learner:
         plant_base: PlantParams,
         prior_minutes: dict[str, float],
         groups: dict[str, str] | None = None,
+        days: float = FIT_WINDOW_DAYS,
+        until: float | None = None,
     ) -> estimation.FitInput:
-        """Momentaufnahme fuer die Anpassung (kann dann im Hintergrund laufen)."""
-        with self._rows_lock:
-            rows = list(self._rows)
+        """Momentaufnahme fuer die Anpassung (kann dann im Hintergrund laufen).
+
+        Fenster: die letzten 'days' Tage vor 'until' (Standard: bis jetzt).
+        """
+        end = until if until is not None else (self.archive.last or now.timestamp()) + 1
+        rows = self.archive.rows(end - days * 86400, end)
         names = sorted({room for row in rows for room in row["r"]})
         # Vorwissen nur aus Physik und Einzelschaetzungen, nicht aus der letzten
         # Anpassung: deren Messpunkte sind im Fenster ohnehin wieder dabei
@@ -659,11 +678,86 @@ class Learner:
             "check": result.extra.get("check", {}),
         }
 
+    def compare_due(self, now: datetime) -> bool:
+        """Fenstervergleich faellig (woechentlich, in Ruhe, mit genug Messpunkten)?"""
+        if self.archive.days() < COMPARE_MIN_DAYS or self._episode is not None:
+            return False
+        if self.quiet_for(now) < FIT_QUIET:
+            return False
+        last = (self.compare_state or {}).get("time")
+        return last is None or now.timestamp() - last >= COMPARE_EVERY.total_seconds()
+
+    def prepare_compare(
+        self,
+        now: datetime,
+        plant_base: PlantParams,
+        prior_minutes: dict[str, float],
+        groups: dict[str, str] | None = None,
+    ) -> dict[str, Any] | None:
+        """Eingaben fuer den Fenstervergleich: je Fensterlaenge eine Anpassung
+        bis zum Beginn des Pruefzeitraums, dazu die Messpunkte zum Pruefen."""
+        last = self.archive.last
+        first = self.archive.first
+        if last is None or first is None:
+            return None
+        test_start = last - COMPARE_TEST_DAYS * 86400
+        available = (test_start - first) / 86400
+        windows = [w for w in COMPARE_WINDOWS if w <= available + 0.5]
+        if available >= COMPARE_WINDOWS[0] and (not windows or windows[-1] < available - 1) and available < COMPARE_WINDOWS[-1]:
+            windows.append(round(available, 1))  # alles, was da ist
+        if not windows:
+            return None
+        fits = [(w, self.prepare_fit(now, plant_base, prior_minutes, groups, days=w, until=test_start)) for w in windows]
+        test = self.prepare_fit(
+            now, plant_base, prior_minutes, groups,
+            days=COMPARE_TEST_DAYS + estimation.WARMUP / 288 + 0.5, until=last + 1,
+        )
+        return {"fits": fits, "test": test, "since": test_start}
+
+    def run_compare(self, data: dict[str, Any], now: datetime) -> dict[str, Any]:
+        """Fenstervergleich rechnen (ohne den Learner zu veraendern)."""
+        results = []
+        for days, fit_input in data["fits"]:
+            fitted = estimation.fit(fit_input)
+            if fitted is None:
+                continue
+            check = estimation.evaluate(data["test"], fitted.values, data["since"])
+            heat = [(c["heat"], c["heat_n"]) for c in check.values() if c["heat"] is not None]
+            idle = [(c["idle"], c["idle_n"]) for c in check.values() if c["idle"] is not None]
+
+            def mean(pairs: list[tuple[float, int]]) -> float | None:
+                total = sum(n for _, n in pairs)
+                return round(sum(v * n for v, n in pairs) / total, 3) if total else None
+
+            results.append(
+                {
+                    "tage": days,
+                    "messpunkte": len(fit_input.rows),
+                    "heizen_k": mean(heat),
+                    "ohne_heizen_k": mean(idle),
+                    "raeume": {
+                        room: {"heizen_k": c["heat"], "ohne_heizen_k": c["idle"]} for room, c in check.items()
+                    },
+                }
+            )
+
+        def score(item: dict[str, Any]) -> float:
+            # beim Heizen zaehlt doppelt: das braucht die Planung
+            return 2 * (item["heizen_k"] or 0.0) + (item["ohne_heizen_k"] or 0.0)
+
+        best = min(results, key=score) if results else None
+        return {
+            "time": now.timestamp(),
+            "pruefzeitraum_tage": COMPARE_TEST_DAYS,
+            "ergebnisse": results,
+            "bestes_fenster_tage": best["tage"] if best else None,
+        }
+
     def apply_fit(self, state: dict[str, Any]) -> None:
         """Ergebnis uebernehmen.
 
-        Die Messpunkte bleiben (bis ROWS_MAX) gespeichert: die naechste
-        Anpassung rechnet wieder ueber das ganze Fenster.
+        Die Messpunkte bleiben im Archiv: die naechste Anpassung rechnet
+        wieder ueber das ganze Fenster.
         """
         self.fit_state = state
         for room, check in (state.get("check") or {}).items():

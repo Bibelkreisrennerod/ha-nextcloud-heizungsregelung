@@ -71,6 +71,9 @@
       },
       "setback": {
         "name": "Absenktemperatur"
+      },
+      "fit_window": {
+        "name": "Anpassungsfenster"
       }
     },
     "switch": {
@@ -231,6 +234,10 @@
           "description": "Liste aus {ab: Zeitpunkt, offset: K}; jeder Offset gilt ab seinem Zeitpunkt bis zum nächsten."
         }
       }
+    },
+    "fenster_vergleichen": {
+      "name": "Fenstervergleich",
+      "description": "Prüft, mit welcher Länge des Anpassungsfensters (7, 14, 30, 60, 90 Tage, soweit Messpunkte vorhanden) das Modell die letzten 3 Tage am genauesten vorhersagt. Je Länge wird ohne diese 3 Tage angepasst und an ihnen geprüft. Das Ergebnis kommt als Benachrichtigung und steht im Attribut fenstervergleich der Modellanpassung. Dauert einige Minuten."
     }
   }
 }

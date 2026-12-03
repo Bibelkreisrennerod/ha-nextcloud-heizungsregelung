@@ -117,6 +117,14 @@ async def main(mode):
         print("nach Update neu gelernt:",bool(ok),"model_version",c.learner.model_version,"b Saal",round(saal.b,2),
               "Pruefung",c.learner.fit_state.get("check",{}).get("Saal"))
         if not ok: raise SystemExit(1)
+        # Archiv: nach dem Lernen gespeichert, beim naechsten Start wieder da, nicht in den gelernten Werten
+        n=len(c.learner.archive); path=c._archive_path
+        await c.async_stop()
+        c2=ctl.HeatingController(hass,Entry(),rt); await c2.async_start()
+        stored=stubs.Store.DATA["nextcloud_raumbelegung.e1"]["learner"]
+        ok2=os.path.exists(path) and len(c2.learner.archive)==n and n>0 and "rows" not in stored
+        print("Archiv nach Neustart:",len(c2.learner.archive),"von",n,"Messpunkten, Datei",os.path.getsize(path) if os.path.exists(path) else None,"Bytes")
+        if not ok2: raise SystemExit(1)
         return
     if mode=="observe":
         rt.settings[(None,"automatic")]=0.0

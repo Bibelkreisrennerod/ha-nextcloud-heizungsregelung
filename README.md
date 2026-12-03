@@ -77,6 +77,23 @@ Nextcloud direkt ab.
   Attribut an den Sensoren und bestimmt den Sicherheitszuschlag
   (95 % der Aufheizdauern). Die Rechnung läuft im Hintergrund und dauert
   für einen Tag unter einer Sekunde.
+- **Ab 0.7.1: Messpunkte über Monate**
+  - **Eigenes Archiv:** Die Messpunkte (alle 5 min) bleiben bis zu 365 Tage
+    erhalten, unabhängig vom Recorder (der meist nur 10 Tage hält). Sie
+    stehen in `.storage/nextcloud_raumbelegung.<Eintrag>.messpunkte.gz`
+    (ein Jahr etwa 2 MB, im Speicher gut 6 MB), werden alle 3 h und beim
+    Beenden geschrieben und bleiben bei Modelländerungen und beim Dienst
+    `aus_historie_lernen` erhalten; die Recorder-Historie füllt nur Lücken.
+  - **Anpassungsfenster:** Einstellung „Anpassungsfenster“ (7–90 Tage,
+    Standard 30) am Gerät Heizungssteuerung. Längere Fenster werden
+    gleichmäßig ausgedünnt (je Raum höchstens 250 Vorhersagen mit und 250
+    ohne Heizen), die Rechenzeit bleibt etwa gleich.
+  - **Fenstervergleich:** Wöchentlich (und per Dienst
+    `nextcloud_raumbelegung.fenster_vergleichen`) wird für 7, 14, 30, 60 und
+    90 Tage – soweit Messpunkte da sind – ohne die letzten 3 Tage angepasst
+    und an diesen 3 Tagen geprüft. Ergebnis im Attribut `fenstervergleich`
+    der Modellanpassung; eine Benachrichtigung kommt beim Dienst immer,
+    wöchentlich nur, wenn ein anderes Fenster deutlich genauer ist.
 - **Ab 0.7 (Modell an den Messungen der Gemeinde geprüft, 22.11.–3.12.2026):**
   - **Anpassung über das ganze Fenster:** Jede gemeinsame Anpassung (alle
     12 h) rechnet über alle gespeicherten Messpunkte der letzten 10 Tage,
@@ -107,8 +124,8 @@ Nextcloud direkt ab.
   - **Historie mit Kesselleistung:** Das Lernen aus der Historie liest auch
     die Kesselleistung (Sensor „Kessel Leistung“; „unbekannt“ zählt als
     Lücke).
-  - **Seltener speichern:** Die bis zu 10 Tage Messpunkte (etwa 1 MB) werden
-    nach normalen Messpunkten höchstens alle 30 min geschrieben.
+  - **Seltener speichern:** Die gelernten Werte werden nach normalen
+    Messpunkten höchstens alle 30 min geschrieben.
   - **Einmal neu lernen:** Nach dem Update verwirft die Steuerung beim
     ersten Start die alten Modellwerte und lernt neu aus der Recorder-Historie
     (Heizprotokolle und Sicherheitsfaktoren bleiben).
@@ -276,7 +293,7 @@ Je Raum ein Gerät:
 | Leistungsbedarf | Anteil der Kessel-Dauerleistung bei offenen Ventilen (Attribut kW) |
 | Totzeit | Minuten vom Öffnen der Ventile, bis die Wärme am Fühler ankommt |
 | Vorhersagefehler | Mittlere Abweichung der 2-Stunden-Vorhersage von der Messung (K) |
-| Modell kalibriert | An, wenn der Vorhersagefehler unter 0,5 K liegt |
+| Modell kalibriert | An, wenn der Vorhersagefehler 2 h voraus unter 0,5 K (ohne Heizen) bzw. 0,75 K (beim Heizen) liegt |
 | Heizprotokoll | Letzte Heizvorgänge mit Start, erreicht um, Abweichung zur Frist |
 | Komforttemperatur | Zieltemperatur während Terminen (Standard 21 °C) |
 | Priorität | 1 = am wichtigsten; entscheidet, wenn die Zeit nicht für alle reicht |
@@ -286,7 +303,7 @@ Dazu ein Gerät „Heizungssteuerung“ mit Status (Attribut `plan`),
 Pufferreserve, Pufferkapazität,
 Kalibrierung (letzte Auswertung als Attribut), Modellanpassung (mittlerer
 Vorhersagefehler, Unsicherheiten je Raum), Empfohlener Testlauf,
-Absenktemperatur (14 °C) und
+Absenktemperatur (14 °C), Anpassungsfenster (30 Tage) und
 dem globalen Schalter „Automatik“ (bei neuer Einrichtung aus). In den Optionen der Integration lassen
 sich Wetter-Entität, Vorlauf-Sensor (nur ein echter Vorlauf an den
 Heizkörpern), Außentemperatur-Sensor,

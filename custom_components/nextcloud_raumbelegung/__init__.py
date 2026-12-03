@@ -26,6 +26,7 @@ SERVICE_CALIBRATE = "kalibrierlauf"
 SERVICE_CALIBRATE_STOP = "kalibrierlauf_abbrechen"
 SERVICE_LEARN_HISTORY = "aus_historie_lernen"
 SERVICE_OFFSET_LOG = "offset_nachtragen"
+SERVICE_COMPARE = "fenster_vergleichen"
 OFFSET_LOG_SCHEMA = vol.Schema(
     {
         vol.Required("raum"): cv.string,
@@ -79,6 +80,11 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     hass.services.async_register(DOMAIN, SERVICE_CALIBRATE_STOP, calibrate_stop)
     hass.services.async_register(DOMAIN, SERVICE_LEARN_HISTORY, learn_history)
+
+    async def compare(call: ServiceCall) -> None:
+        await _controller(hass).async_compare_windows()
+
+    hass.services.async_register(DOMAIN, SERVICE_COMPARE, compare)
 
     async def offset_log(call: ServiceCall) -> None:
         local = dt_util.get_default_time_zone()

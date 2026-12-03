@@ -113,7 +113,7 @@ offsets = [(start + timedelta(minutes=5), 0.0), (start + timedelta(minutes=105),
 series = Hi.RoomSeries(temps=[temps], targets=[[(start, 14.0)]], valves=[[(start, 0.0)]], boosts=[[]], offsets=[[], offsets])
 lr2 = L.Learner()
 Hi.replay(lr2, {"NG": series}, [(start, 5.0)], [], start, end, {"NG": 120.0}, P.PlantParams())
-rows = lr2._rows
+rows = lr2.archive.rows()
 fourth = [r["r"]["NG"][3] for r in rows]
 check("Offset in Messpunkten", (fourth[0], fourth[10], fourth[-1]), (0.0, 0.0, -1.5))
 fixed = E._on_current_offset([r["r"]["NG"][0] for r in rows], [E._offset(r["r"]["NG"]) for r in rows])

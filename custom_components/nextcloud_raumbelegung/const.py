@@ -36,6 +36,7 @@ ROOM_DEFAULTS: dict[str, float] = {
 }
 GLOBAL_DEFAULTS: dict[str, float] = {
     "setback": 14.0,  # Absenktemperatur (Grad)
+    "fit_window": 30.0,  # Anpassungsfenster (Tage), siehe learning.FIT_WINDOW_DAYS
 }
 # bis 0.2.x bzw. 0.5.x (Vorheizzeit Startwert), Entitaeten werden entfernt
 REMOVED_SETTINGS = ("weight", "budget", "flow_threshold", "preheat")

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from homeassistant.components.number import NumberDeviceClass, NumberMode, RestoreNumber
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EntityCategory, UnitOfTemperature
+from homeassistant.const import EntityCategory, UnitOfTemperature, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -31,6 +31,8 @@ ROOM_SPECS = {
 }
 GLOBAL_SPECS = {
     "setback": Spec(5, 20, 0.5, UnitOfTemperature.CELSIUS, NumberDeviceClass.TEMPERATURE, False),
+    # bis 90 Tage: laengere Fenster rechnen ausgeduennt, die Rechenzeit bleibt etwa gleich
+    "fit_window": Spec(7, 90, 1, UnitOfTime.DAYS),
 }
 
 
