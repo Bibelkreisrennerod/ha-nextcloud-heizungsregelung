@@ -79,7 +79,7 @@ class Occupied(StatusEntity, BinarySensorEntity):
 
 
 class ModelCalibrated(StatusEntity, BinarySensorEntity):
-    """An, wenn das Modell den Raum genau genug vorhersagt (Fehler unter 0,5 K)."""
+    """An, wenn das Modell den Raum genau genug vorhersagt (2 h voraus: 0,5 K ohne, 0,75 K mit Heizen)."""
 
     _attr_icon = "mdi:check-decagram"
 

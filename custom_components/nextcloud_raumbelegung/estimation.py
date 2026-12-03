@@ -21,7 +21,7 @@ besten nachrechnet:
   deshalb auf den aktuellen Offset umgerechnet (gemessene Temperatur minus
   Offset damals plus Offset jetzt); Planung und Thermostat arbeiten in
   derselben Skala.
-- Nachgerechnet wird aus jedem Messpunkt (alle 30 min) 30, 60 und 120 min
+- Nachgerechnet wird alle 30 min (bei mehr als 3 Tagen stuendlich) 30, 60 und 120 min
   voraus, mit den gemessenen Ventilstellungen. Das ist genau die Vorhersage,
   die die Planung braucht.
 - Verfahren: Levenberg-Marquardt (gewichtete kleinste Quadrate). Vorwissen
@@ -51,16 +51,31 @@ from .physics import Delay, PlantParams, PlantState, RoomParams, hold_opening, p
 STEP_H = 5 / 60  # Abstand der Messpunkte (h)
 HORIZONS = (6, 12, 24)  # Messpunkte voraus: 30, 60, 120 min
 START_EVERY = 6  # alle 30 min ein Vorhersagestart
+START_EVERY_LONG = 12  # ueber mehr als 3 Tage stuendlich: halbe Rechenzeit (10 Tage etwa 20 s)
+LONG_ROWS = 3 * 288
 WARMUP = 18  # Messpunkte Vorgeschichte (90 min) fuer Totzeit und Traegheit
 SIGMA_ASSUMED = 0.2  # K, Massstab der Residuen waehrend der Anpassung
 SIGMA_MIN = 0.15  # K, so genau kann ein Modell die Raumtemperatur hoechstens treffen
 CORRELATION = 6.0  # ueberlappende Vorhersagen sind nicht unabhaengig: Information so viel kleiner
 FLOW_SIGMA = 0.1  # Unsicherheit des aus dem Vorlauf gemessenen Versorgungsanteils
 MAX_ITER = 15
+HEATING_SHARE = 0.3  # Ventil ab diesem Anteil der Hoechstoeffnung: Vorhersage "mit Heizen"
+CHECK_HORIZON = 24  # Messpunkte (2 h): Horizont fuer "kalibriert"
 DAY_FORGET = 0.944  # Vorwissen behaelt je Tag so viel Gewicht (wie DECAY je 5 min)
 
 # Breite des Vorwissens bei der ersten Anpassung (Logarithmus bzw. absolut)
-PRIOR_SIGMA = {"a": 0.7, "b": 0.3, "d": 0.15, "tau": 0.7, "w": 0.7, "e_buf": 0.7, "gamma": 0.25, "k": 0.25}
+# Breite des Vorwissens (Logarithmus bzw. absolut). Seit 0.7 wird bei jeder
+# Anpassung das ganze gespeicherte Fenster (bis 10 Tage) neu gerechnet und
+# nur dieses physikalische Vorwissen verwendet, nicht das Ergebnis der
+# letzten Anpassung (das zaehlte dieselben Messungen doppelt und liess Werte
+# davonlaufen, z. B. Kueche 49 K/h).
+# w: Leistungsbedarf nach Zahl der Heizkoerper (Saal 5). Aus den
+# Raumtemperaturen allein ist nur die Summe aller Bedarfe gut bestimmt, die
+# Aufteilung auf die Raeume kaum; ohne enges Vorwissen wanderte sie beliebig
+# (Vorraum Kueche 2 mit 231 % der Kesselleistung). Messungen vom 22.11. bis
+# 3.12.2026: feste Aufteilung nach Heizkoerpern erklaert die Verlaeufe so gut
+# wie freie Werte.
+PRIOR_SIGMA = {"a": 0.7, "b": 0.7, "d": 0.15, "tau": 0.7, "w": 0.3, "e_buf": 0.7, "gamma": 0.25, "k": 0.25}
 PRIOR_GAMMA = 0.8  # Boost im Saal am 20.11.2026: 48 % Ventil gaben etwa 57 % der Waerme
 PRIOR_K = 0.05  # 1/h, bewusst klein: ohne Messungen kaum Austausch (Saal -> Kueche am 19.11.2026 etwa 0,46)
 LOG_KEYS = {"a", "b", "tau", "w", "e_buf"}
@@ -102,6 +117,8 @@ class FitInput:
     flow_room: float = 20.0
     flow_min_span: float = 15.0
     groups: dict[str, str] = field(default_factory=dict)  # Raum -> Gruppe (durch Tueren verbunden)
+    start: dict[Name, float] | None = None  # Startwerte (letzte Anpassung), nur fuer schnellere Rechnung
+    tops: dict[str, float] = field(default_factory=dict)  # Hoechstoeffnung je Raum (Schwelle "heizt")
 
 
 @dataclass
@@ -305,16 +322,19 @@ class _Model:
         return result
 
     def room_residuals(
-        self, room: str, params: RoomParams, shares: list[float], with_start: bool = False
+        self, room: str, params: RoomParams, shares: list[float], with_start: bool = False, detail: bool = False
     ) -> list:
-        """Normierte Vorhersagefehler; with_start: Paare (Startindex, Fehler)."""
+        """Normierte Vorhersagefehler; with_start: Paare (Startindex, Fehler);
+        detail: (Startindex, Messpunkte voraus, Fehler in K, geheizt)."""
         temps, valves = self.series[room]
         n = len(self.rows)
         out: list = []
         last = max(HORIZONS)
         neighbors = self.neighbors.get(room) if params.k > 0 else None
         doors = self.doors.get(self.group.get(room, ""), None)
-        for s in range(0, n - 1, START_EVERY):
+        heat_from = HEATING_SHARE * self.data.tops.get(room, 1.0)
+        every = START_EVERY if n <= LONG_ROWS else START_EVERY_LONG
+        for s in range(0, n - 1, every):
             if temps[s] is None or self.outside[s] is None or valves[s] is None:
                 continue
             temp = temps[s]
@@ -327,6 +347,7 @@ class _Model:
             delay = Delay(params.d, STEP_H, params.heat(valves[first]) * shares[first], params.tau)
             for i in range(first, s):
                 delay.push(params.heat(valves[i]) * shares[i])
+            heated = False
             for k in range(1, last + 1):
                 i = s + k - 1
                 if i + 1 >= n or (i + 1) in self.breaks:
@@ -334,11 +355,15 @@ class _Model:
                 u, o = valves[i], self.outside[i]
                 if u is None or o is None:
                     break
+                heated = heated or u >= heat_from
                 exchange = 0.0
                 if neighbors is not None and neighbors[i] is not None and doors is not None:
                     exchange = params.k * doors[i] * (neighbors[i] - temp)
                 temp += (params.b * delay.push(params.heat(u) * shares[i]) - params.a * (temp - o) + exchange) * STEP_H
                 if k in HORIZONS and temps[i + 1] is not None:
+                    if detail:
+                        out.append((s, k, temp - temps[i + 1], heated))
+                        continue
                     value = (temp - temps[i + 1]) / SIGMA_ASSUMED
                     out.append((s, value) if with_start else value)
         return out
@@ -537,6 +562,11 @@ def fit(data: FitInput) -> FitResult | None:
 
     model = _Model(data, names)
     vector = prior[:]
+    if data.start:
+        vector = [
+            _clamp(k, _to_internal(k, data.start[(r, k)])) if (r, k) in data.start else v
+            for (r, k), v in zip(names, vector)
+        ]
     residual = model.residuals(vector)
     if sum(len(v) for g, v in residual.items() if not g.startswith("_")) < 10:
         return None
@@ -571,6 +601,24 @@ def fit(data: FitInput) -> FitResult | None:
         low, high = BOUNDS[key]
         if value <= low + 1e-6 or value >= high - 1e-6:
             limits.append(f"{room or 'Anlage'}: {key} an der Grenze")
+    # Vorhersageguete je Raum wie die Pruefung "kalibriert": 2 h voraus, mit
+    # denselben Gleichungen, Nachbarn, Tueren und Versorgungsanteilen wie die
+    # Anpassung (bis 0.6 rechnete die Pruefung ohne Nachbarn und mit einem
+    # anderen Pufferstand und lag deshalb beim Heizen um mehrere Kelvin daneben)
+    rooms_final, e_buf_final = model.params(vector)
+    shares_final = model.shares(rooms_final, e_buf_final)
+    check = {}
+    for room in rooms:
+        heat, idle = [], []
+        for _s, k, error, heated in model.room_residuals(room, rooms_final[room], shares_final, detail=True):
+            if k == CHECK_HORIZON:
+                (heat if heated else idle).append(abs(error))
+        check[room] = {
+            "idle": round(sum(idle) / len(idle), 3) if idle else None,
+            "idle_n": len(idle),
+            "heat": round(sum(heat) / len(heat), 3) if heat else None,
+            "heat_n": len(heat),
+        }
     doors = {}
     for group in groups:
         series = model.doors[group]
@@ -592,7 +640,7 @@ def fit(data: FitInput) -> FitResult | None:
         iterations=total_iterations,
         start=data.rows[0]["t"],
         end=data.rows[-1]["t"],
-        extra={"limits": limits, "doors": doors},
+        extra={"limits": limits, "doors": doors, "check": check},
     )
 
 

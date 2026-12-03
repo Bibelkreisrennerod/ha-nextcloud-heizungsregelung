@@ -77,6 +77,41 @@ Nextcloud direkt ab.
   Attribut an den Sensoren und bestimmt den Sicherheitszuschlag
   (95 % der Aufheizdauern). Die Rechnung läuft im Hintergrund und dauert
   für einen Tag unter einer Sekunde.
+- **Ab 0.7 (Modell an den Messungen der Gemeinde geprüft, 22.11.–3.12.2026):**
+  - **Anpassung über das ganze Fenster:** Jede gemeinsame Anpassung (alle
+    12 h) rechnet über alle gespeicherten Messpunkte der letzten 10 Tage,
+    mit festem physikalischem Vorwissen. Bis 0.6 sah jede Anpassung nur die
+    Messpunkte seit der letzten und übernahm deren Ergebnis als Vorwissen;
+    dieselben Messungen zählten so mehrfach, und Werte liefen davon
+    (Küche 49 K/h, Vorraum Küche 2 mit 231 % der Kesselleistung).
+  - **Leistungsbedarf nach Heizkörpern:** Aus Raumtemperaturen ist nur der
+    gesamte Bedarf gut bestimmbar, nicht seine Aufteilung. Das Vorwissen
+    teilt ihn nach Zahl der Heizkörper auf (Saal 5); mit den Messungen der
+    Gemeinde erklärt das die Verläufe so gut wie frei angepasste Werte.
+  - **„Kalibriert“ mit demselben Modell:** Die Prüfung rechnet alle 30
+    bis 60 min 2 Stunden voraus, mit Nachbarräumen, Türen und dem
+    Versorgungsanteil aus Puffer und gemessener Kesselleistung, genau wie die
+    Anpassung. Bis 0.6 rechnete sie ohne Nachbarräume und mit dem
+    Pufferstand der Steuerung und lag beim Heizen um mehrere Kelvin daneben
+    (Nebenraum (groß) 6,2 K), obwohl das Modell selbst etwa 0,4 K traf.
+    Kalibriert: unter 0,5 K ohne Heizen und 0,75 K beim Heizen (bei 3 bis
+    6 K/h etwa 10 bis 15 min Zeitfehler). Räume, deren Heizkörper bei
+    gleichzeitigem Heizen deutlich weniger Wärme bekommen (Nebenraum groß,
+    Nachtlauf 2./3.12.: 4 h bei 100 % Ventil auf 17 °C), bleiben
+    gegebenenfalls unkalibriert und werden mit Sicherheitszuschlag geplant.
+  - **Sicherheitsfaktor unkalibriert mindestens 1,25:** Bis 0.6 galt die
+    Untergrenze nur vor der ersten Anpassung; danach bestimmte allein die
+    Unsicherheit der Werte den Zuschlag (Nebenraum (groß) 1,08 bei 6 K
+    Vorhersagefehler). Jetzt plant die Steuerung jeden unkalibrierten Raum
+    mit mindestens 1,25.
+  - **Historie mit Kesselleistung:** Das Lernen aus der Historie liest auch
+    die Kesselleistung (Sensor „Kessel Leistung“; „unbekannt“ zählt als
+    Lücke).
+  - **Seltener speichern:** Die bis zu 10 Tage Messpunkte (etwa 1 MB) werden
+    nach normalen Messpunkten höchstens alle 30 min geschrieben.
+  - **Einmal neu lernen:** Nach dem Update verwirft die Steuerung beim
+    ersten Start die alten Modellwerte und lernt neu aus der Recorder-Historie
+    (Heizprotokolle und Sicherheitsfaktoren bleiben).
 - **Ab 0.6:**
   - **Ventilstellung → Wärme je Raum (gamma):** Ein halb offenes Ventil gibt
     mehr als die halbe Wärme ab (Boost im Saal: etwa 0,8). Wärme = Öffnung

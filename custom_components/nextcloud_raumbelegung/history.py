@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+import math
 
 from .learning import SAMPLE, Learner, RoomSample
 from .physics import PlantParams, PlantState, plant_step, valve
@@ -82,11 +83,15 @@ def replay(
     end: datetime,
     prior_minutes: dict[str, float],
     plant_base: PlantParams,
+    boiler: Series | None = None,
 ) -> ReplayResult:
     """Historie im 5-Minuten-Raster an den Lerner geben.
 
     Die Pufferreserve wird dabei wie im Live-Betrieb aus den Ventilstellungen
     fortgeschrieben (ohne Vorlauf ist sie nur geschaetzt).
+
+    boiler: Kesselleistung in Prozent der Nennleistung (StokerCloud), geht wie
+    im Live-Betrieb in Pufferstand und Messpunkte ein.
     """
     cursors = {
         name: (
@@ -100,6 +105,8 @@ def replay(
     }
     outside_cursor = _Cursor(outside)
     flow_cursor = _Cursor(flow)
+    # Der Recorder speichert nur Aenderungen; Luecken (unbekannt) stehen als NaN darin
+    boiler_cursor = _Cursor(boiler or [])
     plant = learner.plant_params(plant_base)
     gauge = PlantState(plant.e_buf)
     hours = SAMPLE.total_seconds() / 3600
@@ -126,7 +133,9 @@ def replay(
             )
             demand += learner.room_params(name, prior_minutes.get(name, 120.0)).demand(opening or 0.0)
         gauge.e = min(gauge.e, plant.e_buf)
-        _, share = plant_step(demand, plant, gauge, hours)
+        power = boiler_cursor.at(moment)
+        fraction_on = None if power is None or math.isnan(power) else min(max(power / 100.0, 0.0), 1.5)
+        _, share = plant_step(demand, plant, gauge, hours, fraction_on)
         if samples:
             fraction = gauge.e / plant.e_buf if plant.e_buf > 0 else 0.0
             learner.add_sample(
@@ -140,6 +149,7 @@ def replay(
                 False,
                 flow_cursor.at(moment),
                 share,
+                fraction_on,
             )
             result.samples += 1
             plant = learner.plant_params(plant_base)

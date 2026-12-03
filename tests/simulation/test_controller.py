@@ -12,6 +12,7 @@ pk=types.ModuleType("nextcloud_raumbelegung"); pk.__path__=[os.path.join(HERE,".
 ctl=importlib.import_module("nextcloud_raumbelegung.controller")
 cal=importlib.import_module("nextcloud_raumbelegung.caldav")
 P=importlib.import_module("nextcloud_raumbelegung.physics")
+L=importlib.import_module("nextcloud_raumbelegung.learning")
 
 def _curve(top,zero=-0.4,at0=0.55,full=3.0):  # wie harness.true_curve
     return tuple(top*(0.0 if x<=zero else (at0*(x-zero)/(-zero) if x<0 else min(1.0,at0+(1-at0)*x/full))) for x in P.CURVE_DEV)
@@ -84,7 +85,7 @@ async def main(mode):
     if mode=="targets":
         Entry.options={**Entry.options,"target_rules":"gottesdienst @ Saal = -1,5 K"}
         c=ctl.HeatingController(hass,Entry(),rt)
-    if mode=="history":
+    if mode in ("history","upgrade"):
         # 3 Tage Homematic-Profil ohne Integration aufzeichnen (wie der Recorder)
         RECORD[0]=True
         for _ in range(3*24*60):
@@ -94,6 +95,13 @@ async def main(mode):
             hass.setpoints["climate.ng"]=21.0 if 17<=t.hour<19 else 14.0
             publish(); physics()
         RECORD[0]=False
+    if mode=="upgrade":
+        # gespeicherter Stand von 0.6: schon aus der Historie gelernt, Lerner ohne model_version,
+        # mit davongelaufenen Werten und einer alten Fehlerschaetzung
+        old=L.Learner(); old.room_stats("Saal").err_heat=6.2; old.room_stats("Saal").err_heat_n=99
+        old.fit_state={"time":0,"values":{"Saal|a":0.1,"Saal|b":49.0,"Saal|d":0.0,"Saal|w":2.3}}
+        data=old.to_dict(); data.pop("model_version")
+        stubs.Store.DATA["nextcloud_raumbelegung.e1"]={"history":{},"learner":data,"bootstrapped":True}
     await c.async_start()
     for cb in list(stubs.CALL_LATER): await cb(stubs.NOW[0])
     if mode=="history":
@@ -102,6 +110,13 @@ async def main(mode):
             print(f"{r[:18]:18} a {p.a:.3f}/{t.a:.3f} b {p.b:.2f}/{t.b:.2f} w {p.w:.2f}/{t.w:.2f} d {p.d*60:.0f}/{t.d*60:.0f} min  Auskuehlfenster {st.cool_windows} Heizfenster {st.heat_windows} kalibriert {c.learner.calibrated(r)}")
         print("Heizphasen",c.learner.plant.episodes,"Puffer",round(c.plant_params().e_buf,2),"Notiz:",stubs.NOTES.get("nextcloud_raumbelegung_history"))
         print("gespeichert bootstrapped:",stubs.Store.DATA["nextcloud_raumbelegung.e1"]["bootstrapped"])
+        return
+    if mode=="upgrade":
+        saal=c.room_params("Saal"); st=c.learner.room_stats("Saal")
+        ok=c.learner.model_version==L.MODEL_VERSION and saal.b<20 and st.err_heat_n!=99 and c.learner.fit_state.get("check")
+        print("nach Update neu gelernt:",bool(ok),"model_version",c.learner.model_version,"b Saal",round(saal.b,2),
+              "Pruefung",c.learner.fit_state.get("check",{}).get("Saal"))
+        if not ok: raise SystemExit(1)
         return
     if mode=="observe":
         rt.settings[(None,"automatic")]=0.0
