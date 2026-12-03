@@ -104,6 +104,7 @@ from .targets import EventTags, Rule, RuleError, Target, event_target, parse_eve
 _LOGGER = logging.getLogger(__name__)
 STORE_VERSION = 1
 SAMPLE_HOURS = SAMPLE_INTERVAL.total_seconds() / 3600
+SAVE_EVERY = timedelta(minutes=30)  # Messpunkte hoechstens so oft speichern
 HISTORY_DAYS = 14  # so weit zurueck aus dem Recorder lernen (er haelt meist 10 Tage)
 BOOTSTRAP_DELAY = 120  # s nach dem Start, damit alle Entitaeten geladen sind
 
@@ -305,6 +306,7 @@ class HeatingController:
         self._learning_history = False  # Live-Messung pausiert (Historie wird gelesen)
         self._history_running = False
         self._relearn = False  # nach Modellaenderung einmal neu aus der Historie lernen
+        self._saved_at: datetime | None = None
         self._fit_running = False
         self._fit_tried_at: datetime | None = None  # letzter Versuch (nach Fehlschlag nicht jede 5 min)
         self._unsub_bootstrap: Callable[[], None] | None = None
@@ -369,7 +371,14 @@ class HeatingController:
             "calibration": self.calibration.to_dict() if self.calibration else None,
         }
 
-    def _save(self) -> None:
+    def _save(self, urgent: bool = True) -> None:
+        """Speichern (verzoegert). Seit 0.7 haelt der Lerner bis 10 Tage
+        Messpunkte (etwa 1 MB): nach einem normalen Messpunkt nur alle
+        SAVE_EVERY, damit nicht alle 5 Minuten die ganze Datei geschrieben wird."""
+        now = dt_util.utcnow()
+        if not urgent and self._saved_at is not None and now - self._saved_at < SAVE_EVERY:
+            return
+        self._saved_at = now
         self._store.async_delay_save(self._data_to_store, 60)
 
     # ------------------------------------------------------------ Einstellungen
@@ -946,7 +955,7 @@ class HeatingController:
         retry = self._fit_tried_at is None or now - self._fit_tried_at >= timedelta(hours=1)
         if self.learner.fit_due(now) and not self._fit_running and retry:
             self.hass.async_create_task(self._async_fit(now, outside))
-        self._save()
+        self._save(urgent=False)
 
     async def _async_fit(self, now: datetime, outside: float | None) -> None:
         """Gemeinsame Anpassung im Hintergrund rechnen und uebernehmen."""
@@ -1104,7 +1113,15 @@ class HeatingController:
             }
             outside = series(outside_id, None if outside_id.startswith("sensor.") else "temperature")
             flow = series(flow_id)
-            boiler_power = series(boiler_id) if boiler_id else []
+            # Kesselleistung: "unbekannt"/"nicht verfuegbar" als Luecke (NaN), sonst
+            # gaelte der letzte Wert weiter; gleichbleibende Werte speichert der
+            # Recorder nur einmal, deshalb kein kurzes Hoechstalter
+            boiler_power: Series = []
+            for state in (states or {}).get(boiler_id, []) if boiler_id else []:
+                try:
+                    boiler_power.append((state.last_updated, float(state.state)))
+                except (TypeError, ValueError):
+                    boiler_power.append((state.last_updated, math.nan))
             fresh = Learner()
             old = self.learner
             for room, (_climates, valves) in sources.items():

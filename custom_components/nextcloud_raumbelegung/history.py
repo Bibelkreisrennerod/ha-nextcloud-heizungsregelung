@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+import math
 
 from .learning import SAMPLE, Learner, RoomSample
 from .physics import PlantParams, PlantState, plant_step, valve
@@ -104,8 +105,8 @@ def replay(
     }
     outside_cursor = _Cursor(outside)
     flow_cursor = _Cursor(flow)
-    # Kessel meldet alle paar Minuten; aelter als 30 min gilt als unbekannt
-    boiler_cursor = _Cursor(boiler or [], max_age=timedelta(minutes=30))
+    # Der Recorder speichert nur Aenderungen; Luecken (unbekannt) stehen als NaN darin
+    boiler_cursor = _Cursor(boiler or [])
     plant = learner.plant_params(plant_base)
     gauge = PlantState(plant.e_buf)
     hours = SAMPLE.total_seconds() / 3600
@@ -133,7 +134,7 @@ def replay(
             demand += learner.room_params(name, prior_minutes.get(name, 120.0)).demand(opening or 0.0)
         gauge.e = min(gauge.e, plant.e_buf)
         power = boiler_cursor.at(moment)
-        fraction_on = None if power is None else min(max(power / 100.0, 0.0), 1.5)
+        fraction_on = None if power is None or math.isnan(power) else min(max(power / 100.0, 0.0), 1.5)
         _, share = plant_step(demand, plant, gauge, hours, fraction_on)
         if samples:
             fraction = gauge.e / plant.e_buf if plant.e_buf > 0 else 0.0

@@ -106,7 +106,7 @@ RISE = 0.3  # Anstieg (K), ab dem die Waerme als angekommen gilt
 CALIBRATED_ERROR = 0.5  # K, mittlerer Fehler 2 h voraus ohne Heizen
 CALIBRATED_HEAT_ERROR = 0.75  # K, beim Heizen (Fuehler am Heizkoerper, 0,1 K Aufloesung)
 CALIBRATED_IDLE = 24  # mindestens so viele Vorhersagen ohne Heizen
-CALIBRATED_HEAT = 8  # ... und mit Heizen
+CALIBRATED_HEAT = 6  # ... und mit Heizen (ueber 3 Tage stuendlich: etwa 3 h Heizen)
 SAFETY_UNCALIBRATED = 1.25
 FLOW_ROOM = 20.0  # Bezug fuer die Heizkoerperleistung (Grad)
 FLOW_MIN_SPAN = 15.0  # Vorlauf bei vollem Puffer muss so weit ueber FLOW_ROOM liegen
@@ -367,8 +367,8 @@ class Learner:
         Mit gemeinsamer Anpassung: das Groessere aus der Unsicherheit der
         Aufheizdauer (95 %, aus der Kovarianz von a, b, d) und dem
         95-%-Quantil von tatsaechlich/vorhergesagt der Heizvorgaenge.
-        Vor der ersten Anpassung: das Quantil, solange das Modell nicht
-        kalibriert ist mindestens 1,25.
+        Vor der ersten Anpassung: das Quantil. Solange das Modell nicht
+        kalibriert ist, in beiden Faellen mindestens 1,25.
         """
         ratios = self.room_stats(room).ratios
         empirical = None
@@ -378,9 +378,12 @@ class Learner:
             empirical = ordered[index]
         spread = ((self.fit_state or {}).get("duration_sigma") or {}).get(room)
         if spread is not None:
-            value = max(empirical or 1.0, 1.0 + Z_95 * spread)
-            return min(max(value, 1.0), 2.0)
-        value = SAFETY_UNCALIBRATED if empirical is None else min(max(empirical, 1.0), 2.0)
+            value = min(max(max(empirical or 1.0, 1.0 + Z_95 * spread), 1.0), 2.0)
+        else:
+            value = SAFETY_UNCALIBRATED if empirical is None else min(max(empirical, 1.0), 2.0)
+        # Die Unsicherheit der Werte sagt nichts darueber, ob das Modell den Raum
+        # ueberhaupt trifft (bis 0.6 hatte z. B. Nebenraum (gross) 1,08 bei 6 K
+        # Vorhersagefehler): unkalibriert immer mindestens SAFETY_UNCALIBRATED
         if not self.calibrated(room):
             value = max(value, SAFETY_UNCALIBRATED)
         return value

@@ -99,8 +99,16 @@ Nextcloud direkt ab.
     gleichzeitigem Heizen deutlich weniger Wärme bekommen (Nebenraum groß,
     Nachtlauf 2./3.12.: 4 h bei 100 % Ventil auf 17 °C), bleiben
     gegebenenfalls unkalibriert und werden mit Sicherheitszuschlag geplant.
+  - **Sicherheitsfaktor unkalibriert mindestens 1,25:** Bis 0.6 galt die
+    Untergrenze nur vor der ersten Anpassung; danach bestimmte allein die
+    Unsicherheit der Werte den Zuschlag (Nebenraum (groß) 1,08 bei 6 K
+    Vorhersagefehler). Jetzt plant die Steuerung jeden unkalibrierten Raum
+    mit mindestens 1,25.
   - **Historie mit Kesselleistung:** Das Lernen aus der Historie liest auch
-    die Kesselleistung (Sensor „Kessel Leistung“).
+    die Kesselleistung (Sensor „Kessel Leistung“; „unbekannt“ zählt als
+    Lücke).
+  - **Seltener speichern:** Die bis zu 10 Tage Messpunkte (etwa 1 MB) werden
+    nach normalen Messpunkten höchstens alle 30 min geschrieben.
   - **Einmal neu lernen:** Nach dem Update verwirft die Steuerung beim
     ersten Start die alten Modellwerte und lernt neu aus der Recorder-Historie
     (Heizprotokolle und Sicherheitsfaktoren bleiben).
