@@ -182,6 +182,11 @@ class RoomStats:
         return stats
 
 
+def _k(value: float) -> str:
+    """Kelvin wie in der Anzeige: zwei Nachkommastellen, deutsches Komma."""
+    return f"{value:.2f} K".replace(".", ",")
+
+
 def top_opening(curve: tuple[float, ...] | None) -> float:
     """Hoechstoeffnung laut Kennlinie (Bezug fuer die Schwellen "offen")."""
     return max(max(curve or PRIOR_SHAPE), 0.1)
@@ -403,13 +408,30 @@ class Learner:
 
     def calibrated(self, room: str) -> bool:
         """Sagt das Modell den Raum genau genug voraus (2 h voraus, letzte Anpassung)?"""
+        return not self.calibration_gaps(room)
+
+    def calibration_gaps(self, room: str) -> list[str]:
+        """Was fuer "kalibriert" noch fehlt, als lesbare Saetze (leer = kalibriert).
+
+        Dieselben Bedingungen wie calibrated(); die Anzeige soll zeigen, an
+        welcher der vier Bedingungen ein Raum scheitert, statt nur einen
+        der beiden Fehler.
+        """
         stats = self.room_stats(room)
-        return (
-            stats.err_idle_n >= CALIBRATED_IDLE
-            and stats.err_heat_n >= CALIBRATED_HEAT
-            and stats.err_idle is not None and stats.err_idle < CALIBRATED_ERROR
-            and stats.err_heat is not None and stats.err_heat < CALIBRATED_HEAT_ERROR
-        )
+        gaps = []
+        if stats.err_idle_n < CALIBRATED_IDLE:
+            gaps.append(f"ohne Heizen erst {stats.err_idle_n} von {CALIBRATED_IDLE} Vorhersagen")
+        if stats.err_heat_n < CALIBRATED_HEAT:
+            gaps.append(f"beim Heizen erst {stats.err_heat_n} von {CALIBRATED_HEAT} Vorhersagen")
+        if stats.err_idle is not None and stats.err_idle >= CALIBRATED_ERROR:
+            gaps.append(
+                f"Fehler ohne Heizen {_k(stats.err_idle)} (Grenze unter {_k(CALIBRATED_ERROR)})"
+            )
+        if stats.err_heat is not None and stats.err_heat >= CALIBRATED_HEAT_ERROR:
+            gaps.append(
+                f"Fehler beim Heizen {_k(stats.err_heat)} (Grenze unter {_k(CALIBRATED_HEAT_ERROR)})"
+            )
+        return gaps
 
     def add_ratio(self, room: str, actual_minutes: float, predicted_minutes: float) -> None:
         if predicted_minutes < 10 or actual_minutes <= 0:

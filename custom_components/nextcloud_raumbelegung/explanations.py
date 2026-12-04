@@ -62,14 +62,16 @@ EXPLANATIONS: dict[str, str] = {
     "prediction_error": (
         "Bei jeder Modellanpassung (alle 12 h, über die letzten 10 Tage) rechnet die Steuerung alle 30 "
         "bis 60 min 2 Stunden voraus, mit den gemessenen Ventilstellungen, Nachbarräumen und Kesselleistung, "
-        "und vergleicht mit der Messung. Angezeigt ist der mittlere Fehler in K beim Heizen (Attribute: ohne "
-        "und mit Heizen). Kalibriert unter 0,5 K ohne und 0,75 K mit Heizen, nach mindestens 24 Vorhersagen "
-        "ohne und 8 mit Heizen."
+        "und vergleicht mit der Messung. Angezeigt ist nur der mittlere Fehler in K beim Heizen; der Fehler "
+        "ohne Heizen steht in den Attributen. Für „kalibriert“ zählen beide: unter 0,5 K ohne und unter "
+        "0,75 K mit Heizen, nach mindestens 24 Vorhersagen ohne und 6 mit Heizen. Ein Raum kann deshalb mit "
+        "0,56 K hier nicht kalibriert sein (Fehler ohne Heizen zu groß) und ein anderer mit 0,73 K schon."
     ),
     "calibrated": (
-        "An, wenn das Modell den Raum 2 Stunden voraus genau genug trifft: im Mittel unter 0,5 K ohne Heizen "
-        "und unter 0,75 K beim Heizen (etwa 10 bis 15 min Zeitfehler), ausgewertet über die letzten 10 Tage. "
-        "Solange nicht kalibriert, plant die Steuerung vorsichtiger."
+        "An, wenn das Modell den Raum 2 Stunden voraus genau genug trifft, und zwar beides: im Mittel unter "
+        "0,5 K ohne Heizen und unter 0,75 K beim Heizen (etwa 10 bis 15 min Zeitfehler), aus mindestens 24 "
+        "bzw. 6 Vorhersagen der letzten Anpassung. Das Attribut „fehlt_noch“ nennt, welche Bedingung nicht "
+        "erfüllt ist. Solange nicht kalibriert, plant die Steuerung vorsichtiger."
     ),
     # Anlage
     "global_automatic": (

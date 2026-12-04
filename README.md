@@ -77,6 +77,16 @@ Nextcloud direkt ab.
   Attribut an den Sensoren und bestimmt den Sicherheitszuschlag
   (95 % der Aufheizdauern). Die Rechnung läuft im Hintergrund und dauert
   für einen Tag unter einer Sekunde.
+- **Ab 0.7.2: „Kalibriert“ nachvollziehbar**
+  - Der Sensor „Vorhersagefehler“ zeigt nur den Fehler **beim Heizen**.
+    Für „kalibriert“ zählen aber zwei Fehler: ohne Heizen unter 0,5 K
+    **und** beim Heizen unter 0,75 K. Deshalb konnte ein Raum mit 0,73 K
+    kalibriert sein und einer mit 0,56 K nicht.
+  - Der Binärsensor „Modell kalibriert“ hat jetzt die Attribute
+    `fehler_ohne_heizen`, `fehler_beim_heizen`, `grenze_ohne_heizen`,
+    `grenze_beim_heizen` und `fehlt_noch` (Liste der nicht erfüllten
+    Bedingungen, zum Beispiel „Fehler ohne Heizen 0,62 K (Grenze unter
+    0,50 K)“; leer, wenn kalibriert).
 - **Ab 0.7.1: Messpunkte über Monate**
   - **Eigenes Archiv:** Die Messpunkte (alle 5 min) bleiben bis zu 365 Tage
     erhalten, unabhängig vom Recorder (der meist nur 10 Tage hält). Sie
@@ -179,10 +189,12 @@ Nextcloud direkt ab.
   anderen, alle außer dem größten, alle zusammen) aus, wie stark sie die
   Unsicherheit verkleinern würden, bei der kältesten Außentemperatur der
   nächsten 24 Stunden. Der beste steht im Sensor „Empfohlener Testlauf“.
-- **Kalibriert:** Alle 30 Minuten rechnet die Steuerung die letzten
-  2 Stunden je Raum nach und vergleicht mit der Messung. Liegt der mittlere
-  Fehler unter 0,5 K (nach mindestens 12 Stunden ohne und 4 Stunden mit
-  Heizen), gilt das Modell des Raums als kalibriert. Bis zur ersten
+- **Kalibriert:** Bei jeder Modellanpassung rechnet die Steuerung alle 30
+  bis 60 Minuten 2 Stunden voraus und vergleicht mit der Messung, getrennt
+  ohne und mit Heizen. Kalibriert ist ein Raum, wenn **beide** mittleren
+  Fehler unter ihrer Grenze liegen: ohne Heizen unter 0,5 K (aus mindestens
+  24 Vorhersagen), beim Heizen unter 0,75 K (aus mindestens 6). Was fehlt,
+  steht im Attribut `fehlt_noch` des Sensors „Modell kalibriert“. Bis zur ersten
   gemeinsamen Anpassung plant sie mit mindestens 25 % Sicherheitszuschlag.
 - **Kalibrierlauf:** Der Dienst `nextcloud_raumbelegung.kalibrierlauf` heizt
   an einem freien Tag einen oder mehrere Räume unter idealen Bedingungen auf
@@ -252,7 +264,7 @@ Voraussetzung: Home Assistant 2026.11 oder neuer (Marketplace).
 1. Einstellungen > Marketplace öffnen und, falls noch nicht geschehen, mit
    einem GitHub-Konto verbinden.
 2. Oben rechts „Add from link“ wählen und
-   `Bibelkreisrennerod/ha-nextcloud-raumbelegung` als Integration hinzufügen.
+   `Bibelkreisrennerod/ha-nextcloud-heizungsregelung` als Integration hinzufügen.
 3. Die Integration installieren und Home Assistant neu starten.
 
 ## Einrichtung
@@ -292,8 +304,8 @@ Je Raum ein Gerät:
 | Max. Aufheizrate | K/h bei offenen Ventilen und vollem Puffer |
 | Leistungsbedarf | Anteil der Kessel-Dauerleistung bei offenen Ventilen (Attribut kW) |
 | Totzeit | Minuten vom Öffnen der Ventile, bis die Wärme am Fühler ankommt |
-| Vorhersagefehler | Mittlere Abweichung der 2-Stunden-Vorhersage von der Messung (K) |
-| Modell kalibriert | An, wenn der Vorhersagefehler 2 h voraus unter 0,5 K (ohne Heizen) bzw. 0,75 K (beim Heizen) liegt |
+| Vorhersagefehler | Mittlere Abweichung der 2-Stunden-Vorhersage von der Messung beim Heizen (K); ohne Heizen im Attribut `fehler_ohne_heizen` |
+| Modell kalibriert | An, wenn der Fehler 2 h voraus ohne Heizen unter 0,5 K **und** beim Heizen unter 0,75 K liegt; Attribut `fehlt_noch` nennt, was fehlt |
 | Heizprotokoll | Letzte Heizvorgänge mit Start, erreicht um, Abweichung zur Frist |
 | Komforttemperatur | Zieltemperatur während Terminen (Standard 21 °C) |
 | Priorität | 1 = am wichtigsten; entscheidet, wenn die Zeit nicht für alle reicht |
