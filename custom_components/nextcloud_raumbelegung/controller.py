@@ -1812,6 +1812,7 @@ class HeatingController:
             "curve_points": self.learner.curve_points(room),
             "dead_events": stats.dead_events,
             "calibrated": self.learner.calibrated(room),
+            "calibration_gaps": self.learner.calibration_gaps(room),
             "err_idle": stats.err_idle,
             "err_heat": stats.err_heat,
             "err_idle_n": stats.err_idle_n,

@@ -11,6 +11,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from .entity import StatusEntity, add_room_entities
+from .learning import CALIBRATED_ERROR, CALIBRATED_HEAT_ERROR
 
 
 async def async_setup_entry(
@@ -94,8 +95,15 @@ class ModelCalibrated(StatusEntity, BinarySensorEntity):
 
     def _extra(self) -> dict[str, Any] | None:
         status = self._status
+        idle, heat = status.get("err_idle"), status.get("err_heat")
         return {
             "sicherheitsfaktor": round(status["safety"], 2) if status.get("safety") else None,
+            "fehler_ohne_heizen": round(idle, 2) if idle is not None else None,
+            "fehler_beim_heizen": round(heat, 2) if heat is not None else None,
+            "grenze_ohne_heizen": CALIBRATED_ERROR,
+            "grenze_beim_heizen": CALIBRATED_HEAT_ERROR,
             "fenster_ohne_heizen": status.get("err_idle_n"),
             "fenster_beim_heizen": status.get("err_heat_n"),
+            # Leer, wenn kalibriert; sonst je nicht erfuellte Bedingung ein Satz
+            "fehlt_noch": status.get("calibration_gaps") or [],
         }
