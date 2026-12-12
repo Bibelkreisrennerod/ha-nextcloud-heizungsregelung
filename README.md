@@ -10,7 +10,7 @@ Raum (`CUTYPE=ROOM`). Die eingebaute CalDAV-Integration von Home Assistant
 gibt diese Information nicht weiter, deshalb fragt diese Integration
 Nextcloud direkt ab.
 
-> Stand: Version 0.6.4. Modell, Lernen und Planung sind mit Simulationen
+> Stand: Version 0.7.3. Modell, Lernen und Planung sind mit Simulationen
 > getestet, der Betrieb mit echten Thermostaten steht noch aus.
 
 ## Was die Steuerung macht
@@ -77,6 +77,30 @@ Nextcloud direkt ab.
   Attribut an den Sensoren und bestimmt den Sicherheitszuschlag
   (95 % der Aufheizdauern). Die Rechnung läuft im Hintergrund und dauert
   für einen Tag unter einer Sekunde.
+- **Ab 0.7.3: Sättigende Ventilkennlinie, Kalibrierläufe**
+  - **Ventilstellung → Wärme:** Die Recorder-Daten vom 2. bis 12.12.2026
+    zeigen, dass die Heizkörper fast die volle Wärme abgeben, sobald das
+    Ventil wenige Prozent offen ist (Küche am 11.12.: Ventil öffnet in 3 h
+    von 23 auf 74 %, die Temperatur steigt dabei immer langsamer). Statt
+    Öffnung hoch gamma (ab 0,3) gilt jetzt je Raum
+    (1 − e^(−u/s)) / (1 − e^(−1/s)) mit gelernter Sättigung s: klein heißt
+    „schon wenig offen heizt fast voll“, ab etwa 1 proportional. Geprüft an
+    Tagen, die nicht in die Anpassung eingingen: Fehler beim Heizen 2 h voraus
+    etwa 13 % kleiner (1,95 statt 2,24 K über alle Räume), ohne Heizen gleich.
+    Attribut `ventil_saettigung` der „Modellanpassung“ statt `ventil_waerme_gamma`.
+  - **Geteilte Kalibrierläufe:** Dauert ein Lauf länger als 8 h oder sind die
+    Ventile zwischendurch 30 min fast zu, wird er in zwei Heizphasen
+    ausgewertet. Die zweite galt bisher fälschlich als „Puffer voll“; jetzt
+    nur nach 90 min Ruhe.
+  - **Kalibrierlauf vor einem Termin:** Die Prüfung auf gebuchte Räume reicht
+    jetzt über das späteste Laufende hinaus um die Aufheizdauer danach (mit
+    Sicherheitszuschlag, höchstens 12 h). Ein Lauf in der Nacht vor dem
+    Gottesdienst wird also abgelehnt.
+  - **Lernen aus der Historie:** Abgeschlossene Kalibrierläufe werden
+    gespeichert und beim Lernen aus der Historie wieder als Kalibrierlauf
+    gewertet (dreifaches Gewicht).
+  - **Einmal neu lernen:** Nach dem Update lernt die Steuerung beim ersten
+    Start neu aus Recorder-Historie und Messpunkt-Archiv.
 - **Ab 0.7.2: „Kalibriert“ nachvollziehbar**
   - Der Sensor „Vorhersagefehler“ zeigt nur den Fehler **beim Heizen**.
     Für „kalibriert“ zählen aber zwei Fehler: ohne Heizen unter 0,5 K

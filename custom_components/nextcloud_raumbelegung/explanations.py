@@ -107,7 +107,9 @@ EXPLANATIONS: dict[str, str] = {
         "Mittlerer Fehler (K), mit dem das Modell bei der letzten Anpassung (alle 12 h) die gemessenen "
         "Raumtemperaturen 30, 60 und 120 min voraus nachgerechnet hat. Unter 0,2 K gut, über 0,5 K stimmt "
         "das Modell noch nicht. Die Attribute zeigen je Raum die Unsicherheit der gelernten Werte, "
-        "gamma (Ventilstellung → Wärme) und den Wärmeaustausch mit den Nachbarräumen; „tueren“: wie "
+        "die Sättigung der Ventilkennlinie (ventil_saettigung: Öffnung, bei der 63 % der vollen Wärme "
+        "ankommen; klein heißt, schon ein wenig geöffnetes Ventil heizt fast voll) und den "
+        "Wärmeaustausch mit den Nachbarräumen; „tueren“: wie "
         "oft die Türen einer Raumgruppe laut Schätzung offen waren; „grenzen“: Werte am Rand des "
         "Rechenbereichs (dann passt das Modell für diesen Raum nicht)."
     ),

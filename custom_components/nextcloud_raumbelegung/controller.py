@@ -280,6 +280,9 @@ class HeatingController:
         self.plan: PlanResult | None = None
         self.gauge: PlantState | None = None  # geschaetzte Pufferreserve
         self.calibration: Calibration | None = None
+        # abgeschlossene Kalibrierlaeufe [[Start ISO, Ende ISO], ...], damit das
+        # Lernen aus der Historie sie wieder als Kalibrierlauf werten kann
+        self.calibration_log: list[list[str]] = []
         self._inputs: dict[str, RoomInput] = {}
         self._plan_signature: tuple | None = None
         self._plan_at: datetime | None = None
@@ -339,6 +342,7 @@ class HeatingController:
         await self._async_load_archive()
         self._bootstrapped = bool(data.get("bootstrapped"))
         self.offset_log = data.get("offset_log") or {}
+        self.calibration_log = data.get("calibration_log") or []
         if data.get("calibration"):
             # Ein Kalibrierlauf ueberlebt einen Neustart; sonst blieben seine
             # Sollwerte im Modus Manuell stehen.
@@ -435,6 +439,7 @@ class HeatingController:
             "bootstrapped": self._bootstrapped,
             "offset_log": self.offset_log,
             "calibration": self.calibration.to_dict() if self.calibration else None,
+            "calibration_log": self.calibration_log,
         }
 
     def _save(self, urgent: bool = True) -> None:
@@ -540,7 +545,15 @@ class HeatingController:
             raise HomeAssistantError(f"Ohne Thermostat: {', '.join(missing)}")
         hours = hours or CALIBRATION_HOURS
         now = dt_util.utcnow()
-        horizon = now + CALIBRATION_WAIT + timedelta(hours=hours + 1)
+        setback = self.setting(None, "setback")
+        others = others if others is not None else setback - CALIBRATION_OTHERS_DROP
+        # Spaetestes Ende des Laufs, danach muessen die Raeume fuer den naechsten
+        # Termin noch aufheizen (die anderen Raeume stehen dann unter der Absenkung):
+        # ein Termin am naechsten Morgen nach einem Lauf in der Nacht zaehlt mit.
+        # Startpunkt: die anderen Raeume kuehlen waehrend des Laufs Richtung
+        # "andere_raeume", in einigen Stunden aber selten mehr als 2 K unter die Absenkung
+        follow = self._calibration_followup(known, max(others, setback - 2.0), now)
+        horizon = now + CALIBRATION_WAIT + timedelta(hours=hours + 1) + follow
         busy = sorted(
             {
                 room
@@ -551,14 +564,14 @@ class HeatingController:
         )
         if busy:
             raise HomeAssistantError(
-                "In den nächsten Stunden sind Räume gebucht: " + ", ".join(busy)
+                "Bis " + dt_util.as_local(horizon).strftime("%d.%m. %H:%M")
+                + " (Lauf und anschließendes Aufheizen) sind Räume gebucht: " + ", ".join(busy)
                 + ". Kalibrierläufe bitte nur an freien Tagen."
             )
-        setback = self.setting(None, "setback")
         self.calibration = Calibration(
             rooms=list(rooms),
             target=target if target is not None else max(self.setting(r, "comfort") for r in rooms),
-            others=others if others is not None else setback - CALIBRATION_OTHERS_DROP,
+            others=others,
             hours=hours,
             requested=now,
         )
@@ -567,11 +580,36 @@ class HeatingController:
         self._save()
         await self._async_tick(now)
 
+    def _calibration_followup(self, rooms: list[str], start_temp: float, now: datetime) -> timedelta:
+        """Laengste Aufheizdauer nach einem Kalibrierlauf (mit Sicherheitszuschlag).
+
+        Jeder Raum allein von start_temp auf seine Komforttemperatur bei der
+        kaeltesten Aussentemperatur der naechsten 24 h; hoechstens 12 h.
+        """
+        ahead = [v for t, v in self._forecast if now <= t <= now + timedelta(hours=24)]
+        outside = min(ahead) if ahead else (self._outside_now() or 0.0)
+        plant = self.plant_params()
+        longest = 0.0
+        for room in rooms:
+            if not self._climates(room)[0]:
+                continue
+            comfort = self.setting(room, "comfort")
+            if comfort <= start_temp:
+                continue
+            minutes = solo_minutes(
+                self.room_params(room), plant, t_from=start_temp, t_to=comfort, outside=outside, limit=12 * 60
+            )
+            longest = max(longest, minutes * self.learner.safety(room) + EARLY_MINUTES)
+        return timedelta(minutes=min(longest, 12 * 60))
+
     async def async_stop_calibration(self, reason: str = "abgebrochen") -> None:
         calibration = self.calibration
         if calibration is None:
             return
         self.calibration = None
+        if calibration.started is not None:
+            self.calibration_log.append([calibration.started.isoformat(), dt_util.utcnow().isoformat()])
+            del self.calibration_log[:-100]
         self._force_plan = True
         self._save()
         self._notify(
@@ -1122,6 +1160,17 @@ class HeatingController:
 
     # ------------------------------------------------- Lernen aus der Historie
 
+    def _calibration_spans(self, now: datetime) -> list[tuple[datetime, datetime]]:
+        """Zeitraeume der Kalibrierlaeufe (abgeschlossene und ein laufender)."""
+        spans = []
+        for started, ended in self.calibration_log:
+            first, last = dt_util.parse_datetime(started), dt_util.parse_datetime(ended)
+            if first is not None and last is not None:
+                spans.append((dt_util.as_utc(first), dt_util.as_utc(last)))
+        if self.calibration is not None and self.calibration.started is not None:
+            spans.append((self.calibration.started, now))
+        return spans
+
     def _offset_log_series(self, room: str) -> Series:
         result: Series = []
         for when, value in self.offset_log.get(room, []):
@@ -1274,6 +1323,7 @@ class HeatingController:
                 prior,
                 PlantParams(p_max_kw=self._boiler_nominal_kw()),
                 boiler_power,
+                self._calibration_spans(end),
             )
             # Das Archiv der Messpunkte bleibt (es reicht weiter zurueck als der
             # Recorder); die gerade gelesenen Messpunkte fuellen nur Luecken
@@ -1863,8 +1913,10 @@ class HeatingController:
                 "totzeit_min": None if d is None else round(d * 60),
                 "traegheit_prozent": percent(f"{room}|tau"),
                 "leistungsbedarf_prozent": percent(f"{room}|w"),
-                "ventil_waerme_gamma": (fit.get("values") or {}).get(f"{room}|gamma"),
-                "gamma_unsicherheit": sigma.get(f"{room}|gamma"),
+                # Ventilstellung, bei der 63 % der vollen Waerme ankommen (klein = fast
+                # volle Waerme schon bei wenig Oeffnung, ab 1 etwa proportional)
+                "ventil_saettigung": (fit.get("values") or {}).get(f"{room}|sat"),
+                "saettigung_unsicherheit_prozent": percent(f"{room}|sat"),
                 "austausch_nachbarn_pro_h": (fit.get("values") or {}).get(f"{room}|k"),
                 "austausch_unsicherheit_pro_h": sigma.get(f"{room}|k"),
                 "aufheizdauer_prozent": round(100 * (fit.get("duration_sigma") or {}).get(room, 0.0)),
