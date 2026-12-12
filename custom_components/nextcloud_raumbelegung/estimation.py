@@ -6,7 +6,7 @@ Gesucht werden die Werte, mit denen das Modell die gemessenen Verlaeufe am
 besten nachrechnet:
 
 - Je Raum Auskuehlrate a, Aufheizrate b, Totzeit d, Traegheit der
-  Heizkoerper tau, Leistungsbedarf w und gamma (Ventilstellung -> Waerme),
+  Heizkoerper tau, Leistungsbedarf w und Saettigung sat (Ventilstellung -> Waerme),
   in Raumgruppen dazu der Waermeaustausch k mit den Nachbarn; fuer die
   Anlage die Pufferreserve. Die Kesselleistung aus StokerCloud geht als
   gemessene Energiezufuhr in den Puffer ein.
@@ -79,13 +79,18 @@ DAY_FORGET = 0.944  # Vorwissen behaelt je Tag so viel Gewicht (wie DECAY je 5 m
 # (Vorraum Kueche 2 mit 231 % der Kesselleistung). Messungen vom 22.11. bis
 # 3.12.2026: feste Aufteilung nach Heizkoerpern erklaert die Verlaeufe so gut
 # wie freie Werte.
-PRIOR_SIGMA = {"a": 0.7, "b": 0.7, "d": 0.15, "tau": 0.7, "w": 0.3, "e_buf": 0.7, "gamma": 0.25, "k": 0.25}
-PRIOR_GAMMA = 0.8  # Boost im Saal am 20.11.2026: 48 % Ventil gaben etwa 57 % der Waerme
+PRIOR_SIGMA = {"a": 0.7, "b": 0.7, "d": 0.15, "tau": 0.7, "w": 0.3, "e_buf": 0.7, "sat": 1.5, "k": 0.25}
+# Saettigung der Ventilkennlinie (physics.RoomParams.heat), Logarithmus, breit:
+# Recorder 2.-12.12.2026 (Vergleich je Raum, Pruefung an nicht angepassten Tagen)
+# ergab 0,005-0,05 fuer Saal, Kueche, Sonntagsschulraum und Vorraum, etwa 0,3
+# fuer die Nebenraeume; die Potenz mit gamma >= 0,3 (bis 0.7.2) traf das nicht
+# (Kueche an der Grenze, Fehler beim Heizen 2 h voraus etwa 13 % groesser).
+PRIOR_SAT = 0.1
 PRIOR_K = 0.05  # 1/h, bewusst klein: ohne Messungen kaum Austausch (Saal -> Kueche am 19.11.2026 etwa 0,46)
-LOG_KEYS = {"a", "b", "tau", "w", "e_buf"}
-ROOM_KEYS = ("a", "b", "d", "tau", "w", "gamma")  # dazu "k" fuer Raeume mit Nachbarn
+LOG_KEYS = {"a", "b", "tau", "w", "e_buf", "sat"}
+ROOM_KEYS = ("a", "b", "d", "tau", "w", "sat")  # dazu "k" fuer Raeume mit Nachbarn
 LOCAL_KEYS = ("a", "b", "d", "tau", "k")  # wirken nur auf den eigenen Raum
-DURATION_KEYS = ("a", "b", "d", "tau", "gamma")  # bestimmen die Aufheizdauer allein
+DURATION_KEYS = ("a", "b", "d", "tau", "sat")  # bestimmen die Aufheizdauer allein
 BOUNDS = {
     # nur Schutz vor Rechenfehlern, keine Plausibilitaet: die Werte duerfen
     # beschreiben, was die Thermostate messen (Fuehler am Heizkoerper)
@@ -94,11 +99,11 @@ BOUNDS = {
     "d": (0.0, 1.5),
     "tau": (math.log(0.02), math.log(2.0)),
     "w": (math.log(0.02), math.log(10.0)),
-    "gamma": (0.3, 1.5),
+    "sat": (math.log(0.003), math.log(5.0)),  # 5: praktisch proportional
     "k": (0.0, 2.0),
     "e_buf": (math.log(0.05), math.log(5.0)),
 }
-STEPS = {"a": 0.02, "b": 0.02, "d": 0.03, "tau": 0.05, "w": 0.03, "gamma": 0.03, "k": 0.03, "e_buf": 0.03}
+STEPS = {"a": 0.02, "b": 0.02, "d": 0.03, "tau": 0.05, "w": 0.03, "sat": 0.05, "k": 0.03, "e_buf": 0.03}
 # Tuerzustand
 DOOR_ROUNDS = 2
 DOOR_SWITCH = 4.0  # Kosten eines Wechsels (in quadrierten, normierten Residuen)
@@ -310,7 +315,7 @@ class _Model:
                 w=values[(room, "w")],
                 d=values[(room, "d")],
                 tau=values[(room, "tau")],
-                gamma=values.get((room, "gamma"), 1.0),
+                sat=values.get((room, "sat")),
                 k=values.get((room, "k"), 0.0),
             )
         return rooms, values[(None, "e_buf")]
@@ -418,7 +423,7 @@ class _Model:
     def jacobian(self, vector: list[float], base: dict[str, list[float]]) -> list[dict[str, list[float]]]:
         """Spalten der Ableitungsmatrix, je Spalte nur die Gruppen, die sich aendern.
 
-        a, b, d, tau, k eines Raums wirken nur auf diesen Raum; w, gamma und die
+        a, b, d, tau, k eines Raums wirken nur auf diesen Raum; w, sat und die
         Pufferreserve ueber den Versorgungsanteil auf alle.
         """
         rooms, e_buf = self.params(vector)
@@ -579,7 +584,7 @@ def fit(data: FitInput) -> FitResult | None:
             names.append((room, "k"))
     names.append((None, "e_buf"))
     n = len(names)
-    defaults = {"gamma": PRIOR_GAMMA, "k": PRIOR_K}
+    defaults = {"sat": PRIOR_SAT, "k": PRIOR_K}
     prior = [
         _clamp(k, _to_internal(k, data.prior_mean.get((r, k), defaults.get(k, 1.0)))) for r, k in names
     ]
@@ -798,7 +803,7 @@ def rank_experiments(
                 d=values[(r, "d")],
                 tau=values[(r, "tau")],
                 curve=curves.get(r),
-                gamma=values.get((r, "gamma"), 1.0),
+                sat=values.get((r, "sat")),
                 k=values.get((r, "k"), 0.0),
             )
             for r in room_names

@@ -6,9 +6,11 @@ Raeume (je Raum r, Zeit in Stunden):
 
     a_r  Auskuehlkonstante (1/h): Waermeverlust / Waermespeicher des Raums
     b_r  Aufheizrate bei offenen Ventilen und voller Versorgung (K/h)
-    h_r  gelieferte Waerme, 0..1 = Ventilstellung^gamma_r x Versorgungsanteil.
-         gamma_r < 1: ein halb offenes Ventil gibt mehr als die halbe Waerme
-         ab (Boost im Saal am 20.11.2026: etwa 0,8)
+    h_r  gelieferte Waerme, 0..1 = Kennlinie(Ventilstellung) x Versorgungsanteil.
+         Kennlinie ab 0.7.3: (1 - exp(-u/s_r)) / (1 - exp(-1/s_r)), s_r gelernt
+         (Saettigung). Kleines s_r: schon ein wenig geoeffnetes Ventil gibt
+         fast die volle Waerme (gemessen 2.-12.12.2026: Saal, Kueche,
+         Sonntagsschulraum s etwa 0,01-0,05); grosses s_r: proportional.
     k_r  Waermeaustausch mit den Nachbarraeumen der Gruppe (1/h), Tn_r deren
          mittlere Temperatur, o_g Tuerzustand der Gruppe (1 offen, 0 zu; wird
          in der Anpassung je halbe Stunde geschaetzt, in der Planung zaehlt
@@ -85,14 +87,36 @@ class RoomParams:
     tau: float = 0.0
     # Ventilstellung 0..1 an den Stuetzstellen CURVE_DEV; None = PRIOR_SHAPE
     curve: tuple[float, ...] | None = None
-    # Ventilstellung -> Waerme: Anteil = Oeffnung ** gamma (1.0 = proportional)
+    # Ventilstellung -> Waerme: Anteil = Oeffnung ** gamma (1.0 = proportional),
+    # nur wenn sat None ist (Simulation der "wahren" Physik, Startwerte)
     gamma: float = 1.0
+    # Ventilstellung -> Waerme (ab 0.7.3): saettigende Kennlinie
+    # (1 - exp(-u/sat)) / (1 - exp(-1/sat)); None = Potenz mit gamma
+    sat: float | None = None
     # Waermeaustausch mit den Nachbarraeumen (1/h) bei offenen Tueren
     k: float = 0.0
 
     def heat(self, opening: float) -> float:
         """Anteil der vollen Heizkoerperleistung bei dieser Ventilstellung."""
-        return opening**self.gamma if opening > 0 else 0.0
+        if opening <= 0:
+            return 0.0
+        if self.sat is not None:
+            s = max(self.sat, 1e-3)
+            return min((1.0 - math.exp(-opening / s)) / (1.0 - math.exp(-1.0 / s)), 1.0)
+        return opening**self.gamma
+
+    def opening_for(self, fraction: float) -> float:
+        """Ventilstellung, die diesen Anteil der vollen Waerme liefert (Umkehrung
+        von heat; ab dem vollen Anteil waechst sie ueber 1 hinaus weiter, die
+        Kennlinie des Thermostats begrenzt dann auf die Hoechstoeffnung)."""
+        if fraction <= 0:
+            return 0.0
+        if self.sat is not None:
+            if fraction >= 1.0:
+                return fraction
+            s = max(self.sat, 1e-3)
+            return -s * math.log(1.0 - fraction * (1.0 - math.exp(-1.0 / s)))
+        return fraction ** (1.0 / self.gamma) if self.gamma > 0 else fraction
 
     def demand(self, opening: float) -> float:
         """Leistungsbedarf (Vielfache der Kessel-Dauerleistung) bei dieser Ventilstellung."""
@@ -175,7 +199,7 @@ def hold_opening(params: RoomParams, temp: float, outside: float, exchange: floa
     needed = (params.a * (temp - outside) - exchange) / params.b  # Waermeanteil
     if needed <= 0:
         return 0.0
-    return needed ** (1.0 / params.gamma) if params.gamma > 0 else needed
+    return params.opening_for(needed)
 
 
 def plant_step(
@@ -280,12 +304,13 @@ def _b_for(
     curve: tuple[float, ...] | None,
     tau: float = 0.0,
     gamma: float = 1.0,
+    sat: float | None = None,
 ) -> float:
     plant = PlantParams(e_buf=e_buf, t_start=t_start)
     low, high = 0.05, 200.0
     for _ in range(40):
         mid = (low + high) / 2
-        trial = RoomParams(a=a, b=mid, w=w, d=d, curve=curve, tau=tau, gamma=gamma)
+        trial = RoomParams(a=a, b=mid, w=w, d=d, curve=curve, tau=tau, gamma=gamma, sat=sat)
         if solo_minutes(trial, plant, limit=minutes + 60) > minutes:
             low = mid
         else:
@@ -302,6 +327,7 @@ def b_for_minutes(
     curve: tuple[float, ...] | None = None,
     tau: float = 0.0,
     gamma: float = 1.0,
+    sat: float | None = None,
 ) -> float:
     """Aufheizrate b, mit der ein Raum allein in 'minutes' von 14 auf 21 Grad
     kommt (bei 0 Grad aussen, voller Puffer, mit Kessel- und Pufferbegrenzung).
@@ -321,4 +347,5 @@ def b_for_minutes(
         tuple(round(v * 20) / 20 for v in curve) if curve else None,  # grob, damit der Cache greift
         round(tau, 2),
         round(gamma, 2),
+        None if sat is None else round(sat, 3),
     )

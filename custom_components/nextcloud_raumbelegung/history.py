@@ -84,6 +84,7 @@ def replay(
     prior_minutes: dict[str, float],
     plant_base: PlantParams,
     boiler: Series | None = None,
+    calibration: list[tuple[datetime, datetime]] | None = None,
 ) -> ReplayResult:
     """Historie im 5-Minuten-Raster an den Lerner geben.
 
@@ -92,6 +93,9 @@ def replay(
 
     boiler: Kesselleistung in Prozent der Nennleistung (StokerCloud), geht wie
     im Live-Betrieb in Pufferstand und Messpunkte ein.
+
+    calibration: Zeitraeume der Kalibrierlaeufe (Start, Ende); Heizphasen, die
+    darin beginnen, werden wie im Live-Betrieb als Kalibrierlauf gewertet.
     """
     cursors = {
         name: (
@@ -146,7 +150,7 @@ def replay(
                 prior_minutes,
                 plant,
                 None,
-                False,
+                any(first <= moment <= last for first, last in calibration or ()),
                 flow_cursor.at(moment),
                 share,
                 fraction_on,

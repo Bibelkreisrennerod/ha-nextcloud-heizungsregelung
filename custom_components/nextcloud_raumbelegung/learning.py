@@ -71,7 +71,8 @@ SAMPLE = timedelta(minutes=5)
 # Stand der Modellrechnung; aeltere gespeicherte Werte werden beim Start einmal
 # verworfen und neu aus der Historie gelernt. 7: Anpassung ueber das ganze
 # Fenster mit festem Vorwissen, Pruefung "kalibriert" mit dem Modell der Anpassung.
-MODEL_VERSION = 7
+# 8: saettigende Ventilkennlinie (sat statt gamma), Kalibrierlaeufe in der Historie.
+MODEL_VERSION = 8
 DECAY = 0.9998  # je Messpunkt, Halbwertszeit ~ 12 Tage
 COOL_WINDOW = 12  # Messpunkte (60 min)
 HEAT_WINDOW = 3  # Messpunkte (15 min)
@@ -318,7 +319,7 @@ class Learner:
             w=w,
             d=d,
             tau=values.get(f"{room}|tau", PRIOR_TAU),
-            gamma=values.get(f"{room}|gamma", 1.0),
+            sat=values.get(f"{room}|sat"),
             k=k,
         )
 
@@ -578,7 +579,7 @@ class Learner:
         """Unsicherheit der angepassten Werte eines Raums (log bzw. Stunden bei d)."""
         values = (self.fit_state or {}).get("sigma") or {}
         result = {
-            k: values[f"{room}|{k}"] for k in ("a", "b", "d", "tau", "w", "gamma", "k") if f"{room}|{k}" in values
+            k: values[f"{room}|{k}"] for k in ("a", "b", "d", "tau", "w", "sat", "k") if f"{room}|{k}" in values
         }
         return result or None
 
@@ -622,7 +623,7 @@ class Learner:
                 prior_mean[(room, key)] = getattr(params, key)
             prior_mean[(room, "tau")] = PRIOR_TAU
             prior_mean[(room, "w")] = self._w_prior(room)
-            prior_mean[(room, "gamma")] = estimation.PRIOR_GAMMA
+            prior_mean[(room, "sat")] = estimation.PRIOR_SAT
             prior_mean[(room, "k")] = estimation.PRIOR_K
         prior_mean[(None, "e_buf")] = PlantParams().e_buf
         fitted_values = (self.fit_state or {}).get("values") or {}
@@ -659,7 +660,7 @@ class Learner:
                 d=result.values[(room, "d")],
                 tau=result.values[(room, "tau")],
                 curve=curves[room],
-                gamma=result.values.get((room, "gamma"), 1.0),
+                sat=result.values.get((room, "sat")),
                 k=result.values.get((room, "k"), 0.0),
             )
 
@@ -957,8 +958,12 @@ class Learner:
             rested = self._last_episode_end is None or now - self._last_episode_end >= timedelta(minutes=90)
             episode = self._episode = {
                 "start": now,
-                "rested": calibration or rested,
-                "buffer": 1.0 if calibration or rested else buffer_fraction,
+                # Ein Kalibrierlauf beginnt erst nach 90 min Ruhe und ist damit
+                # schon "rested". Nicht pauschal setzen: wird ein Lauf geteilt
+                # (laenger als MAX_EPISODE oder Ventile zwischendurch 30 min zu),
+                # begaenne die Folgephase sonst faelschlich mit vollem Puffer.
+                "rested": rested,
+                "buffer": 1.0 if rested else buffer_fraction,
                 "calibration": calibration,
                 "rows": [],
                 "flow_full": self._flow_full,
