@@ -72,7 +72,8 @@ SAMPLE = timedelta(minutes=5)
 # verworfen und neu aus der Historie gelernt. 7: Anpassung ueber das ganze
 # Fenster mit festem Vorwissen, Pruefung "kalibriert" mit dem Modell der Anpassung.
 # 8: saettigende Ventilkennlinie (sat statt gamma), Kalibrierlaeufe in der Historie.
-MODEL_VERSION = 8
+# 9: Vorwissen fuer b und w auf die saettigende Kennlinie umgerechnet.
+MODEL_VERSION = 9
 DECAY = 0.9998  # je Messpunkt, Halbwertszeit ~ 12 Tage
 COOL_WINDOW = 12  # Messpunkte (60 min)
 HEAT_WINDOW = 3  # Messpunkte (15 min)
@@ -619,10 +620,18 @@ class Learner:
         prior_mean: dict[estimation.Name, float] = {}
         for room in names:
             params = self._single_params(room, prior_minutes.get(room, 120.0))
-            for key in ("a", "b", "d"):
+            for key in ("a", "d"):
                 prior_mean[(room, key)] = getattr(params, key)
+            # Einzelschaetzungen und Startwert fuer w gelten je Einheit
+            # Ventilstellung (proportional). Die Anpassung rechnet mit der
+            # saettigenden Kennlinie: an der Hoechstoeffnung dieselbe Leistung,
+            # also umrechnen (Saal, Hoechstoeffnung 48 %: sonst doppelter Bedarf
+            # und halbe Aufheizrate im Vorwissen)
+            top = top_opening(self.curve(room))
+            scale = top / max(RoomParams(sat=estimation.PRIOR_SAT).heat(top), 1e-6)
+            prior_mean[(room, "b")] = params.b * scale
             prior_mean[(room, "tau")] = PRIOR_TAU
-            prior_mean[(room, "w")] = self._w_prior(room)
+            prior_mean[(room, "w")] = self._w_prior(room) * scale
             prior_mean[(room, "sat")] = estimation.PRIOR_SAT
             prior_mean[(room, "k")] = estimation.PRIOR_K
         prior_mean[(None, "e_buf")] = PlantParams().e_buf

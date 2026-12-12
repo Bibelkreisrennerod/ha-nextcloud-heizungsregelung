@@ -10,7 +10,7 @@ Raum (`CUTYPE=ROOM`). Die eingebaute CalDAV-Integration von Home Assistant
 gibt diese Information nicht weiter, deshalb fragt diese Integration
 Nextcloud direkt ab.
 
-> Stand: Version 0.7.3. Modell, Lernen und Planung sind mit Simulationen
+> Stand: Version 0.7.4. Modell, Lernen und Planung sind mit Simulationen
 > getestet, der Betrieb mit echten Thermostaten steht noch aus.
 
 ## Was die Steuerung macht
@@ -77,6 +77,13 @@ Nextcloud direkt ab.
   Attribut an den Sensoren und bestimmt den Sicherheitszuschlag
   (95 % der Aufheizdauern). Die Rechnung läuft im Hintergrund und dauert
   für einen Tag unter einer Sekunde.
+- **Ab 0.7.4: Vorwissen passend zur Kennlinie**
+  - Die Startwerte für Aufheizrate b und Leistungsbedarf w galten je Einheit
+    Ventilstellung (proportional). Mit der sättigenden Kennlinie werden sie
+    so umgerechnet, dass an der Höchstöffnung dieselbe Leistung herauskommt
+    (Saal mit 48 % Höchstöffnung bekam sonst doppelten Bedarf im Vorwissen;
+    nach dem Update auf 0.7.3 waren dadurch mehrere Räume weiter von
+    „kalibriert“ entfernt). Nach dem Update einmal neu lernen.
 - **Ab 0.7.3: Sättigende Ventilkennlinie, Kalibrierläufe**
   - **Ventilstellung → Wärme:** Die Recorder-Daten vom 2. bis 12.12.2026
     zeigen, dass die Heizkörper fast die volle Wärme abgeben, sobald das
