@@ -54,9 +54,9 @@ def do_fit(title):
             tru=getattr(t,k)*scale
             if k=="d": return f"d {val*60:.0f}/{tru*60:.0f}min ±{sd*60:.0f}"
             if k=="tau": return f"tau {val*60:.0f}/{tru*60:.0f}min ±{sd*100:.0f}%"
-            if k=="k": return f"{k} {val:.2f}/{tru:.2f} ±{sd:.2f}"
+            if k in ("gamma","k"): return f"{k} {val:.2f}/{tru:.2f} ±{sd:.2f}"
             return f"{k} {val:.3g}/{tru:.3g} ±{sd*100:.0f}%"
-        keys=("a","b","d","tau","w","sat")+(("k",) if f"{r}|k" in v else ())
+        keys=("a","b","d","tau","w","sat","gamma")+(("k",) if f"{r}|k" in v else ())
         print(f"  {r[:18]:18} "+"  ".join(f(k) for k in keys)+f"  Dauer ±{state['duration_sigma'][r]*100:.0f}%  Sicherheit {lr.safety(r):.2f}")
     print(f"  Puffer {v['|e_buf']:.2f}/{TPLANT.e_buf} ±{sg['|e_buf']*100:.0f}%  Grenzen {state.get('limits')}  Tueren {state.get('doors')}")
     for e in state["experiments"][:4]:

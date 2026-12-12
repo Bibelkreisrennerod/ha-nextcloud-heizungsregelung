@@ -7,10 +7,11 @@ Raeume (je Raum r, Zeit in Stunden):
     a_r  Auskuehlkonstante (1/h): Waermeverlust / Waermespeicher des Raums
     b_r  Aufheizrate bei offenen Ventilen und voller Versorgung (K/h)
     h_r  gelieferte Waerme, 0..1 = Kennlinie(Ventilstellung) x Versorgungsanteil.
-         Kennlinie ab 0.7.3: (1 - exp(-u/s_r)) / (1 - exp(-1/s_r)), s_r gelernt
-         (Saettigung). Kleines s_r: schon ein wenig geoeffnetes Ventil gibt
-         fast die volle Waerme (gemessen 2.-12.12.2026: Saal, Kueche,
-         Sonntagsschulraum s etwa 0,01-0,05); grosses s_r: proportional.
+         Kennlinie ab 0.7.5: ((1 - exp(-u/s_r)) / (1 - exp(-1/s_r))) ** gamma_r,
+         s_r und gamma_r gelernt. Kleines s_r: schon ein wenig geoeffnetes
+         Ventil gibt fast die volle Waerme (gemessen 2.-12.12.2026: Saal,
+         Kueche, Sonntagsschulraum); grosses s_r: Potenz u ** gamma_r wie bis
+         0.7.2 (Nebenraeume eher proportional oder darueber).
     k_r  Waermeaustausch mit den Nachbarraeumen der Gruppe (1/h), Tn_r deren
          mittlere Temperatur, o_g Tuerzustand der Gruppe (1 offen, 0 zu; wird
          in der Anpassung je halbe Stunde geschaetzt, in der Planung zaehlt
@@ -87,11 +88,10 @@ class RoomParams:
     tau: float = 0.0
     # Ventilstellung 0..1 an den Stuetzstellen CURVE_DEV; None = PRIOR_SHAPE
     curve: tuple[float, ...] | None = None
-    # Ventilstellung -> Waerme: Anteil = Oeffnung ** gamma (1.0 = proportional),
-    # nur wenn sat None ist (Simulation der "wahren" Physik, Startwerte)
+    # Ventilstellung -> Waerme: Anteil = Oeffnung ** gamma (1.0 = proportional)
     gamma: float = 1.0
-    # Ventilstellung -> Waerme (ab 0.7.3): saettigende Kennlinie
-    # (1 - exp(-u/sat)) / (1 - exp(-1/sat)); None = Potenz mit gamma
+    # Saettigung (ab 0.7.3): Anteil = ((1 - exp(-u/sat)) / (1 - exp(-1/sat))) ** gamma;
+    # None = reine Potenz (Simulation der "wahren" Physik, Startwerte)
     sat: float | None = None
     # Waermeaustausch mit den Nachbarraeumen (1/h) bei offenen Tueren
     k: float = 0.0
@@ -102,7 +102,7 @@ class RoomParams:
             return 0.0
         if self.sat is not None:
             s = max(self.sat, 1e-3)
-            return min((1.0 - math.exp(-opening / s)) / (1.0 - math.exp(-1.0 / s)), 1.0)
+            opening = min((1.0 - math.exp(-opening / s)) / (1.0 - math.exp(-1.0 / s)), 1.0)
         return opening**self.gamma
 
     def opening_for(self, fraction: float) -> float:
@@ -111,12 +111,13 @@ class RoomParams:
         Kennlinie des Thermostats begrenzt dann auf die Hoechstoeffnung)."""
         if fraction <= 0:
             return 0.0
-        if self.sat is not None:
-            if fraction >= 1.0:
-                return fraction
-            s = max(self.sat, 1e-3)
-            return -s * math.log(1.0 - fraction * (1.0 - math.exp(-1.0 / s)))
-        return fraction ** (1.0 / self.gamma) if self.gamma > 0 else fraction
+        if self.sat is not None and fraction >= 1.0:
+            return fraction
+        base = fraction ** (1.0 / self.gamma) if self.gamma > 0 else fraction
+        if self.sat is None:
+            return base
+        s = max(self.sat, 1e-3)
+        return -s * math.log(1.0 - base * (1.0 - math.exp(-1.0 / s)))
 
     def demand(self, opening: float) -> float:
         """Leistungsbedarf (Vielfache der Kessel-Dauerleistung) bei dieser Ventilstellung."""
