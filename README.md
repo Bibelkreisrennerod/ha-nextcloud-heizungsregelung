@@ -10,7 +10,7 @@ Raum (`CUTYPE=ROOM`). Die eingebaute CalDAV-Integration von Home Assistant
 gibt diese Information nicht weiter, deshalb fragt diese Integration
 Nextcloud direkt ab.
 
-> Stand: Version 0.7.4. Modell, Lernen und Planung sind mit Simulationen
+> Stand: Version 0.7.5. Modell, Lernen und Planung sind mit Simulationen
 > getestet, der Betrieb mit echten Thermostaten steht noch aus.
 
 ## Was die Steuerung macht
@@ -77,6 +77,14 @@ Nextcloud direkt ab.
   Attribut an den Sensoren und bestimmt den Sicherheitszuschlag
   (95 % der Aufheizdauern). Die Rechnung läuft im Hintergrund und dauert
   für einen Tag unter einer Sekunde.
+- **Ab 0.7.5: Kennlinie mit Sättigung und gamma**
+  - Nach 0.7.3/0.7.4 lagen Nebenraum (groß), Nebenraum (klein) und Vorraum
+    Küche 2 beim Heizen weiter von „kalibriert“ entfernt als vorher: Sie
+    heizen eher proportional oder stärker als proportional, was die reine
+    Sättigung nicht abbilden kann (Nebenraum (klein) an der Obergrenze).
+    Jetzt gilt ((1 − e^(−u/s)) / (1 − e^(−1/s)))^gamma: großes s ergibt die
+    Potenz bis 0.7.2, kleines s die Sättigung. Die Anpassung wählt je Raum.
+    Nach dem Update einmal neu lernen.
 - **Ab 0.7.4: Vorwissen passend zur Kennlinie**
   - Die Startwerte für Aufheizrate b und Leistungsbedarf w galten je Einheit
     Ventilstellung (proportional). Mit der sättigenden Kennlinie werden sie

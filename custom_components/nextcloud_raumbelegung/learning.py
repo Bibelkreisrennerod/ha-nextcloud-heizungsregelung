@@ -73,7 +73,8 @@ SAMPLE = timedelta(minutes=5)
 # Fenster mit festem Vorwissen, Pruefung "kalibriert" mit dem Modell der Anpassung.
 # 8: saettigende Ventilkennlinie (sat statt gamma), Kalibrierlaeufe in der Historie.
 # 9: Vorwissen fuer b und w auf die saettigende Kennlinie umgerechnet.
-MODEL_VERSION = 9
+# 10: Kennlinie mit Saettigung und gamma (enthaelt die Potenz bis 0.7.2).
+MODEL_VERSION = 10
 DECAY = 0.9998  # je Messpunkt, Halbwertszeit ~ 12 Tage
 COOL_WINDOW = 12  # Messpunkte (60 min)
 HEAT_WINDOW = 3  # Messpunkte (15 min)
@@ -321,6 +322,7 @@ class Learner:
             d=d,
             tau=values.get(f"{room}|tau", PRIOR_TAU),
             sat=values.get(f"{room}|sat"),
+            gamma=values.get(f"{room}|gamma", 1.0),
             k=k,
         )
 
@@ -580,7 +582,7 @@ class Learner:
         """Unsicherheit der angepassten Werte eines Raums (log bzw. Stunden bei d)."""
         values = (self.fit_state or {}).get("sigma") or {}
         result = {
-            k: values[f"{room}|{k}"] for k in ("a", "b", "d", "tau", "w", "sat", "k") if f"{room}|{k}" in values
+            k: values[f"{room}|{k}"] for k in ("a", "b", "d", "tau", "w", "sat", "gamma", "k") if f"{room}|{k}" in values
         }
         return result or None
 
@@ -628,11 +630,12 @@ class Learner:
             # also umrechnen (Saal, Hoechstoeffnung 48 %: sonst doppelter Bedarf
             # und halbe Aufheizrate im Vorwissen)
             top = top_opening(self.curve(room))
-            scale = top / max(RoomParams(sat=estimation.PRIOR_SAT).heat(top), 1e-6)
+            scale = top / max(RoomParams(sat=estimation.PRIOR_SAT, gamma=estimation.PRIOR_GAMMA).heat(top), 1e-6)
             prior_mean[(room, "b")] = params.b * scale
             prior_mean[(room, "tau")] = PRIOR_TAU
             prior_mean[(room, "w")] = self._w_prior(room) * scale
             prior_mean[(room, "sat")] = estimation.PRIOR_SAT
+            prior_mean[(room, "gamma")] = estimation.PRIOR_GAMMA
             prior_mean[(room, "k")] = estimation.PRIOR_K
         prior_mean[(None, "e_buf")] = PlantParams().e_buf
         fitted_values = (self.fit_state or {}).get("values") or {}
@@ -670,6 +673,7 @@ class Learner:
                 tau=result.values[(room, "tau")],
                 curve=curves[room],
                 sat=result.values.get((room, "sat")),
+                gamma=result.values.get((room, "gamma"), 1.0),
                 k=result.values.get((room, "k"), 0.0),
             )
 

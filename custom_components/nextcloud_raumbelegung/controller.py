@@ -1917,6 +1917,8 @@ class HeatingController:
                 # volle Waerme schon bei wenig Oeffnung, ab 1 etwa proportional)
                 "ventil_saettigung": (fit.get("values") or {}).get(f"{room}|sat"),
                 "saettigung_unsicherheit_prozent": percent(f"{room}|sat"),
+                "ventil_waerme_gamma": (fit.get("values") or {}).get(f"{room}|gamma"),
+                "gamma_unsicherheit": sigma.get(f"{room}|gamma"),
                 "austausch_nachbarn_pro_h": (fit.get("values") or {}).get(f"{room}|k"),
                 "austausch_unsicherheit_pro_h": sigma.get(f"{room}|k"),
                 "aufheizdauer_prozent": round(100 * (fit.get("duration_sigma") or {}).get(room, 0.0)),
