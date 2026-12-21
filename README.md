@@ -10,7 +10,7 @@ Raum (`CUTYPE=ROOM`). Die eingebaute CalDAV-Integration von Home Assistant
 gibt diese Information nicht weiter, deshalb fragt diese Integration
 Nextcloud direkt ab.
 
-> Stand: Version 0.7.5. Modell, Lernen und Planung sind mit Simulationen
+> Stand: Version 0.8.0. Modell, Lernen und Planung sind mit Simulationen
 > getestet, der Betrieb mit echten Thermostaten steht noch aus.
 
 ## Was die Steuerung macht
@@ -77,6 +77,23 @@ Nextcloud direkt ab.
   Attribut an den Sensoren und bestimmt den Sicherheitszuschlag
   (95 % der Aufheizdauern). Die Rechnung läuft im Hintergrund und dauert
   für einen Tag unter einer Sekunde.
+- **Ab 0.8.0: Betrieb ohne Kalender, Fühlerwechsel**
+  - **Ohne Nextcloud** startet die Integration trotzdem: mit dem letzten
+    gespeicherten Stand der Termine, sonst mit den bekannten Räumen. Messen,
+    Lernen, Anzeigen und Kalibrierläufe laufen weiter, nur die Steuerung
+    pausiert, wenn es keinen brauchbaren Kalenderstand gibt (siehe Verhalten).
+  - **Fühlerwechsel:** Kommt in einem Raum ein Wandthermostat dazu, misst ab
+    dann ein anderer Fühler. Die Steuerung erkennt das aus Homematic IP. Ein
+    Fühler am Heizkörper zeigt beim Heizen dessen Wärme mit an (Nebenraum
+    (groß), 11. bis 21.12.2026: bis etwa 10 K; Saal mit Wandthermostat: keine).
+    Alte Messwerte zählen deshalb getrennt: Ruhephasen immer, Heizvorgänge
+    umgerechnet (alt = Raum + Anteil × Wärmeabgabe), sobald der neue Fühler
+    3 h Heizen gemessen hat und das Umrechnen neue Messwerte besser vorhersagt.
+    Der Offset wird nur innerhalb desselben Fühlers umgerechnet. Welches
+    Verfahren gilt, zeigt „Modellanpassung“, Attribut `raeume`, `fuehlerwechsel`.
+    Die ersten 2 h nach dem Einbau zählen nicht (Handwärme).
+  - Nach dem Update einmal neu lernen; das füllt auch Lücken im Archiv aus dem
+    Recorder.
 - **Ab 0.7.5: Kennlinie mit Sättigung und gamma**
   - Nach 0.7.3/0.7.4 lagen Nebenraum (groß), Nebenraum (klein) und Vorraum
     Küche 2 beim Heizen weiter von „kalibriert“ entfernt als vorher: Sie
@@ -422,8 +439,10 @@ Termin) und „Geplanter Heizstart“ (Termin, für den geplant wird).
   sind berücksichtigt.
 - Abgesagte Termine und abgelehnte Raumbuchungen zählen nicht.
 - Ganztägige Termine zählen nicht.
-- Ist Nextcloud über 30 Minuten nicht erreichbar, plant die Steuerung mit dem
-  letzten Stand weiter und meldet das unter „Benachrichtigungen“. Ebenso
+- Ist Nextcloud nicht erreichbar, plant die Steuerung mit dem letzten Stand
+  weiter, höchstens 6 Tage. Danach oder ohne Stand gehen die Heizgruppen an ihr
+  Homematic-Profil zurück, bis der Kalender wieder lesbar ist. Alles andere
+  läuft weiter. Nach 30 Minuten steht der Ausfall unter „Benachrichtigungen“. Ebenso
   gemeldet werden verspätet warme Räume und ein knappes Funkkontingent.
 
 ## Entfernen

@@ -404,6 +404,8 @@ class ControlStatusSensor(StatusEntity, SensorEntity):
             return f"Kalibrierlauf {status['kalibrierung_status']}"
         if not status.get("automatik"):
             return "Automatik aus"
+        if not status.get("kalender_ok"):
+            return "Kalender fehlt, Homematic-Profil"
         count = status.get("heizen", 0)
         return f"{count} Raum heizt" if count == 1 else f"{count} Räume heizen"
 
@@ -412,6 +414,7 @@ class ControlStatusSensor(StatusEntity, SensorEntity):
         return {
             "plan": status.get("plan"),
             "geplant_um": status.get("plan_um"),
+            "kalender_stand": status.get("kalender_stand"),
             "absenkfenster": status.get("absenkfenster"),
             "aussentemperatur": status.get("aussen"),
             "vorlauf": status.get("vorlauf"),

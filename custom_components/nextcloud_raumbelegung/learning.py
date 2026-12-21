@@ -74,7 +74,8 @@ SAMPLE = timedelta(minutes=5)
 # 8: saettigende Ventilkennlinie (sat statt gamma), Kalibrierlaeufe in der Historie.
 # 9: Vorwissen fuer b und w auf die saettigende Kennlinie umgerechnet.
 # 10: Kennlinie mit Saettigung und gamma (enthaelt die Potenz bis 0.7.2).
-MODEL_VERSION = 10
+# 11: Fuehlerwechsel (Messwerte davor getrennt ausgewertet).
+MODEL_VERSION = 11
 DECAY = 0.9998  # je Messpunkt, Halbwertszeit ~ 12 Tage
 COOL_WINDOW = 12  # Messpunkte (60 min)
 HEAT_WINDOW = 3  # Messpunkte (15 min)
@@ -268,6 +269,10 @@ class Learner:
         # Ein neuer Lerner rechnet schon nach dem aktuellen Modell
         self.model_version: int = data.get("model_version", 0) if data else MODEL_VERSION
         self._quiet_since: datetime | None = None  # seit wann kein Raum aufheizt (Ventile < VALVE_OPEN)
+        # Fuehlerwechsel je Raum: Zeit (Sekunden) des letzten Wechsels und fuer
+        # welchen Wechsel die Einzelschaetzungen schon neu begonnen haben
+        self.sensor_changes: dict[str, float] = dict(data.get("sensor_changes") or {})
+        self.sensor_applied: dict[str, float] = dict(data.get("sensor_applied") or {})
         # Sollwert, seit wann, ob es ein Aufheizvorgang ist, wann der Sollwert erreicht war
         self._setpoint: dict[str, tuple[float, datetime, bool, datetime | None]] = {}
 
@@ -281,6 +286,8 @@ class Learner:
             "fit": self.fit_state,
             "compare": self.compare_state,
             "model_version": self.model_version,
+            "sensor_changes": self.sensor_changes,
+            "sensor_applied": self.sensor_applied,
         }
 
     def attach_archive(self, archive: RowArchive) -> None:
@@ -464,6 +471,43 @@ class Learner:
     def episode_running(self) -> bool:
         return self._episode is not None
 
+    # -------------------------------------------------------- Fuehlerwechsel
+
+    def register_sensor_change(self, room: str, when: float) -> None:
+        """Ab 'when' (Sekunden) misst in diesem Raum ein anderer Fuehler.
+
+        Die Messpunkte bleiben im Archiv. Die letzte Anpassung gilt fuer den alten
+        Fuehler und wird fuer diesen Raum verworfen; bis zur naechsten gilt das Vorwissen.
+        """
+        self.sensor_changes[room] = when
+        fit = self.fit_state
+        if not fit:
+            return
+        fit = dict(fit)
+        for key in ("values", "sigma"):
+            fit[key] = {k: v for k, v in (fit.get(key) or {}).items() if not k.startswith(f"{room}|")}
+        for key in ("duration_sigma", "check", "rms_rooms", "sensors"):
+            fit[key] = {k: v for k, v in (fit.get(key) or {}).items() if k != room}
+        fit["time"] = 0  # bald neu anpassen
+        self.fit_state = fit
+
+    def _sensor_sample(self, name: str, sample: RoomSample) -> RoomSample:
+        """Beim ersten Messpunkt nach einem Wechsel die Einzelschaetzungen neu beginnen
+        (Auskuehlen, Aufheizen, Totzeit, Ventilkennlinie, Heizvorgaenge haengen vom
+        Fuehler ab); solange sich der neue Fuehler noch angleicht, keine Temperatur."""
+        change = self.sensor_changes.get(name)
+        moment = sample.time.timestamp()
+        if change is None or moment < change:
+            return sample
+        if self.sensor_applied.get(name) != change:
+            self.sensor_applied[name] = change
+            self.rooms[name] = RoomStats(valves=self.room_stats(name).valves)
+            for store in (self._windows, self._offsets, self._dead, self._setpoint):
+                store.pop(name, None)
+        if moment < change + estimation.SENSOR_SETTLE:
+            return replace(sample, temp=None)
+        return sample
+
     # -------------------------------------------------------------- Messen
 
     def add_sample(
@@ -491,6 +535,7 @@ class Learner:
         beim Start als voll.
         """
         self._outside.append((now, outside, buffer_fraction))
+        rooms = {name: self._sensor_sample(name, sample) for name, sample in rooms.items()}
         tops = {name: top_opening(self.curve(name)) for name in rooms}
         if all((sample.valve or 0.0) < VALVE_OPEN * tops[name] for name, sample in rooms.items()):
             self._quiet_since = self._quiet_since or now
@@ -651,12 +696,43 @@ class Learner:
             flow_room=FLOW_ROOM,
             flow_min_span=FLOW_MIN_SPAN,
             groups={room: group for room, group in (groups or {}).items() if room in names},
+            changes={room: when for room, when in self.sensor_changes.items() if room in names},
+            translate={
+                room
+                for room, item in ((self.fit_state or {}).get("sensors") or {}).items()
+                if item.get("verfahren") == "umgerechnet"
+                and item.get("wechsel") == self.sensor_changes.get(room)
+            },
         )
+
+    def _sensor_methods(self, data: estimation.FitInput) -> dict[str, dict[str, Any]]:
+        """Je Raum mit Fuehlerwechsel im Fenster: wie die alten Messwerte zaehlen.
+
+        Neu geprueft (zwei Anpassungen) wird nur, wenn seit der letzten Pruefung
+        die Haelfte mehr Heizen am neuen Fuehler gemessen ist.
+        """
+        previous = (self.fit_state or {}).get("sensors") or {}
+        result = {}
+        for room, change in data.changes.items():
+            if not data.rows or change <= data.rows[0]["t"]:
+                continue  # alle Messpunkte im Fenster stammen vom neuen Fuehler
+            last = previous.get(room) or {}
+            count = len(estimation.new_heat_starts(data, room))
+            tried = last.get("heizstarts", 0) if last.get("wechsel") == change else 0
+            if tried >= estimation.SENSOR_MIN_HEAT and count < 1.5 * tried:
+                result[room] = last
+                continue
+            result[room] = {**estimation.choose_translation(data, room), "wechsel": change}
+        return result
 
     def run_fit(
         self, data: estimation.FitInput, now: datetime, plant_base: PlantParams, outside: float | None
     ) -> dict[str, Any] | None:
         """Anpassung rechnen (ohne den Learner zu veraendern); Ergebnis fuer apply_fit."""
+        sensors = self._sensor_methods(data)
+        data = replace(
+            data, translate={room for room, item in sensors.items() if item["verfahren"] == "umgerechnet"}
+        )
         result = estimation.fit(data)
         if result is None:
             return None
@@ -712,6 +788,7 @@ class Learner:
             "limits": result.extra.get("limits", []),
             "doors": result.extra.get("doors", {}),
             "check": result.extra.get("check", {}),
+            "sensors": sensors,
         }
 
     def compare_due(self, now: datetime) -> bool:

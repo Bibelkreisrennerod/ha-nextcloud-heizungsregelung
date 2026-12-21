@@ -21,6 +21,17 @@ besten nachrechnet:
   deshalb auf den aktuellen Offset umgerechnet (gemessene Temperatur minus
   Offset damals plus Offset jetzt); Planung und Thermostat arbeiten in
   derselben Skala.
+- Fuehlerwechsel: Misst in einem Raum ab einem Zeitpunkt ein anderer Fuehler
+  (Wandthermostat statt Heizkoerperthermostat), gelten die Messwerte davor
+  nicht einfach weiter. Ein Fuehler am Heizkoerper zeigt beim Heizen dessen
+  Waerme mit an: alt = Raum + excess * Waermeabgabe. Zwei Verfahren: von den
+  alten Messwerten nur die Ruhephasen (Auskuehlen, Nachbarn, Halten; dort ist
+  der Heizkoerper kalt: "nur Ruhephasen"), oder alle alten umgerechnet
+  ("umgerechnet", mit excess als weiterem Wert der Anpassung). excess und die Aufheizrate b lassen
+  sich aus alten Messwerten allein nicht trennen (Nebenraum gross, 11. bis
+  21.12.2026: excess 10 K, b an der Untergrenze); umgerechnet wird deshalb erst,
+  wenn der neue Fuehler Heizvorgaenge gemessen hat und das Verfahren neue
+  Messwerte besser vorhersagt (choose_translation).
 - Nachgerechnet wird ab Starts alle 30 min (in langen Fenstern ausgeduennt) 30, 60 und 120 min
   voraus, mit den gemessenen Ventilstellungen. Das ist genau die Vorhersage,
   die die Planung braucht.
@@ -65,6 +76,9 @@ FLOW_SIGMA = 0.1  # Unsicherheit des aus dem Vorlauf gemessenen Versorgungsantei
 MAX_ITER = 15
 HEATING_SHARE = 0.3  # Ventil ab diesem Anteil der Hoechstoeffnung: Vorhersage "mit Heizen"
 CHECK_HORIZON = 24  # Messpunkte (2 h): Horizont fuer "kalibriert"
+SENSOR_SETTLE = 7200  # s: so lange nach einem Wechsel misst ein neuer Fuehler noch nicht den Raum (Handwaerme)
+SENSOR_QUIET = 72  # Messpunkte (6 h) ohne Heizen, ab denen auch ein Fuehler am Heizkoerper den Raum misst
+SENSOR_MIN_HEAT = 6  # Vorhersagestarts mit Heizen (3 h) am neuen Fuehler, ab denen Umrechnen geprueft wird
 DAY_FORGET = 0.944  # Vorwissen behaelt je Tag so viel Gewicht (wie DECAY je 5 min)
 
 # Breite des Vorwissens bei der ersten Anpassung (Logarithmus bzw. absolut)
@@ -79,7 +93,7 @@ DAY_FORGET = 0.944  # Vorwissen behaelt je Tag so viel Gewicht (wie DECAY je 5 m
 # (Vorraum Kueche 2 mit 231 % der Kesselleistung). Messungen vom 22.11. bis
 # 3.12.2026: feste Aufteilung nach Heizkoerpern erklaert die Verlaeufe so gut
 # wie freie Werte.
-PRIOR_SIGMA = {"a": 0.7, "b": 0.7, "d": 0.15, "tau": 0.7, "w": 0.3, "e_buf": 0.7, "sat": 1.5, "gamma": 0.3, "k": 0.25}
+PRIOR_SIGMA = {"a": 0.7, "b": 0.7, "d": 0.15, "tau": 0.7, "w": 0.3, "e_buf": 0.7, "sat": 1.5, "gamma": 0.3, "k": 0.25, "excess": 4.0}
 # Ventilkennlinie (physics.RoomParams.heat): Saettigung sat (Logarithmus, breit)
 # und gamma. Recorder 2.-12.12.2026: Saal, Kueche, Sonntagsschulraum und Vorraum
 # saettigen schon bei wenigen Prozent (sat 0,01-0,05), die Nebenraeume heizen
@@ -91,7 +105,7 @@ PRIOR_GAMMA = 1.0
 PRIOR_K = 0.05  # 1/h, bewusst klein: ohne Messungen kaum Austausch (Saal -> Kueche am 19.11.2026 etwa 0,46)
 LOG_KEYS = {"a", "b", "tau", "w", "e_buf", "sat"}
 ROOM_KEYS = ("a", "b", "d", "tau", "w", "sat", "gamma")  # dazu "k" fuer Raeume mit Nachbarn
-LOCAL_KEYS = ("a", "b", "d", "tau", "k")  # wirken nur auf den eigenen Raum
+LOCAL_KEYS = ("a", "b", "d", "tau", "k", "excess")  # wirken nur auf den eigenen Raum
 DURATION_KEYS = ("a", "b", "d", "tau", "sat", "gamma")  # bestimmen die Aufheizdauer allein
 BOUNDS = {
     # nur Schutz vor Rechenfehlern, keine Plausibilitaet: die Werte duerfen
@@ -104,9 +118,10 @@ BOUNDS = {
     "sat": (math.log(0.003), math.log(5.0)),  # 5: praktisch u ** gamma
     "gamma": (0.3, 2.0),
     "k": (0.0, 2.0),
+    "excess": (0.0, 15.0),  # K
     "e_buf": (math.log(0.05), math.log(5.0)),
 }
-STEPS = {"a": 0.02, "b": 0.02, "d": 0.03, "tau": 0.05, "w": 0.03, "sat": 0.05, "gamma": 0.03, "k": 0.03, "e_buf": 0.03}
+STEPS = {"a": 0.02, "b": 0.02, "d": 0.03, "tau": 0.05, "w": 0.03, "sat": 0.05, "gamma": 0.03, "k": 0.03, "excess": 0.1, "e_buf": 0.03}
 # Tuerzustand
 DOOR_ROUNDS = 2
 DOOR_SWITCH = 4.0  # Kosten eines Wechsels (in quadrierten, normierten Residuen)
@@ -131,6 +146,8 @@ class FitInput:
     groups: dict[str, str] = field(default_factory=dict)  # Raum -> Gruppe (durch Tueren verbunden)
     start: dict[Name, float] | None = None  # Startwerte (letzte Anpassung), nur fuer schnellere Rechnung
     tops: dict[str, float] = field(default_factory=dict)  # Hoechstoeffnung je Raum (Schwelle "heizt")
+    changes: dict[str, float] = field(default_factory=dict)  # Raum -> Zeit des letzten Fuehlerwechsels (Sekunden)
+    translate: set[str] = field(default_factory=set)  # Raeume, deren alte Messwerte umgerechnet werden (sonst: nur Ruhephasen)
 
 
 @dataclass
@@ -261,11 +278,26 @@ class _Model:
         self.outside = self._fill([r.get("o") for r in self.rows])
         self.boiler = [r.get("p") for r in self.rows]  # gemessene Kesselleistung oder None
         self.series: dict[str, tuple[list, list]] = {}
+        # Fuehlerwechsel: erster Messpunkt danach; Vorhersagen laufen nie darueber hinweg
+        self.split: dict[str, int] = {}
+        shown: dict[str, list] = {}  # Anzeige ohne Trennung (als Nachbartemperatur)
         for room in self.rooms:
-            temps = _on_current_offset(
-                [(r["r"].get(room) or [None])[0] for r in self.rows],
-                [_offset(r["r"].get(room)) for r in self.rows],
-            )
+            raw = [(r["r"].get(room) or [None])[0] for r in self.rows]
+            offsets = [_offset(r["r"].get(room)) for r in self.rows]
+            change = data.changes.get(room)
+            split = 0 if change is None else sum(1 for r in self.rows if r["t"] < change)
+            if split:
+                self.split[room] = split
+                # Der Offset gehoert zum Fuehler: nur innerhalb desselben umrechnen
+                old = _on_current_offset(raw[:split], offsets[:split])
+                new = [
+                    None if row["t"] < change + SENSOR_SETTLE else temp
+                    for row, temp in zip(self.rows[split:], _on_current_offset(raw[split:], offsets[split:]))
+                ]
+                shown[room] = old + new
+                temps = shown[room]
+            else:
+                temps = shown[room] = _on_current_offset(raw, offsets)
             valves = [
                 (r["r"][room][1] if room in r["r"] and len(r["r"][room]) > 1 else None) for r in self.rows
             ]
@@ -279,7 +311,7 @@ class _Model:
             others = [r for r, g in self.group.items() if g == group and r != room]
             if not others:
                 continue
-            filled = {r: self._fill(self.series[r][0]) for r in others}
+            filled = {r: self._fill(shown[r]) for r in others}
             means = []
             for i in range(n):
                 values = [filled[r][i] for r in others if filled[r][i] is not None]
@@ -321,6 +353,7 @@ class _Model:
                 sat=values.get((room, "sat")),
                 gamma=values.get((room, "gamma"), 1.0),
                 k=values.get((room, "k"), 0.0),
+                excess=values.get((room, "excess"), 0.0),
             )
         return rooms, values[(None, "e_buf")]
 
@@ -350,8 +383,10 @@ class _Model:
         neighbors = self.neighbors.get(room) if params.k > 0 else None
         doors = self.doors.get(self.group.get(room, ""), None)
         heat_from = HEATING_SHARE * self.data.tops.get(room, 1.0)
+        split = self.split.get(room, 0)
         for s in self.starts(room):
             temp = temps[s]
+            excess = params.excess if s < split else 0.0
             # Totzeit und Traegheit mit der Vorgeschichte fuellen (bis WARMUP
             # Messpunkte zurueck), sonst saehe ein gerade geoeffnetes Ventil so
             # aus, als liefe die Waerme schon lange
@@ -361,10 +396,11 @@ class _Model:
             delay = Delay(params.d, STEP_H, params.heat(valves[first]) * shares[first], params.tau)
             for i in range(first, s):
                 delay.push(params.heat(valves[i]) * shares[i])
+            temp -= excess * delay.state  # Raum = Anzeige des alten Fuehlers minus Heizkoerperwaerme
             heated = False
             for k in range(1, last + 1):
                 i = s + k - 1
-                if i + 1 >= n or (i + 1) in self.breaks:
+                if i + 1 >= n or (i + 1) in self.breaks or (s < split <= i + 1):
                     break
                 u, o = valves[i], self.outside[i]
                 if u is None or o is None:
@@ -375,10 +411,11 @@ class _Model:
                     exchange = params.k * doors[i] * (neighbors[i] - temp)
                 temp += (params.b * delay.push(params.heat(u) * shares[i]) - params.a * (temp - o) + exchange) * STEP_H
                 if k in HORIZONS and temps[i + 1] is not None:
+                    error = temp + excess * delay.state - temps[i + 1]
                     if detail:
-                        out.append((s, k, temp - temps[i + 1], heated))
+                        out.append((s, k, error, heated))
                         continue
-                    value = (temp - temps[i + 1]) / SIGMA_ASSUMED
+                    value = error / SIGMA_ASSUMED
                     out.append((s, value) if with_start else value)
         return out
 
@@ -392,11 +429,16 @@ class _Model:
         n = len(self.rows)
         heat_from = HEATING_SHARE * self.data.tops.get(room, 1.0)
         heat, idle = [], []
+        split = self.split.get(room, 0)
         for s in range(0, n - 1, START_EVERY):
             if temps[s] is None or self.outside[s] is None or valves[s] is None:
                 continue
             if self.since is not None and self.rows[s]["t"] < self.since:
                 continue
+            if s < split and room not in self.data.translate:
+                around = valves[max(0, s - SENSOR_QUIET) : s + CHECK_HORIZON]
+                if any(v is not None and v >= heat_from for v in around):
+                    continue
             ahead = valves[s : s + CHECK_HORIZON]
             (heat if any(v is not None and v >= heat_from for v in ahead) else idle).append(s)
         if self.thin:
@@ -427,7 +469,7 @@ class _Model:
     def jacobian(self, vector: list[float], base: dict[str, list[float]]) -> list[dict[str, list[float]]]:
         """Spalten der Ableitungsmatrix, je Spalte nur die Gruppen, die sich aendern.
 
-        a, b, d, tau, k eines Raums wirken nur auf diesen Raum; w, sat, gamma und die
+        a, b, d, tau, k, excess eines Raums wirken nur auf diesen Raum; w, sat, gamma und die
         Pufferreserve ueber den Versorgungsanteil auf alle.
         """
         rooms, e_buf = self.params(vector)
@@ -586,9 +628,11 @@ def fit(data: FitInput) -> FitResult | None:
         names += [(room, key) for key in ROOM_KEYS]
         if room in probe.neighbors:
             names.append((room, "k"))
+        if room in data.translate and room in probe.split:
+            names.append((room, "excess"))
     names.append((None, "e_buf"))
     n = len(names)
-    defaults = {"sat": PRIOR_SAT, "gamma": PRIOR_GAMMA, "k": PRIOR_K}
+    defaults = {"sat": PRIOR_SAT, "gamma": PRIOR_GAMMA, "k": PRIOR_K, "excess": 0.0}
     prior = [
         _clamp(k, _to_internal(k, data.prior_mean.get((r, k), defaults.get(k, 1.0)))) for r, k in names
     ]
@@ -682,8 +726,10 @@ def _check(model: _Model, vector: list[float]) -> dict[str, dict[str, Any]]:
     result = {}
     for room in model.rooms:
         heat, idle = [], []
-        for _s, k, error, heated in model.room_residuals(room, rooms[room], shares, detail=True):
-            if k == CHECK_HORIZON:
+        split = model.split.get(room, 0)
+        for s, k, error, heated in model.room_residuals(room, rooms[room], shares, detail=True):
+            # nach einem Fuehlerwechsel zaehlt nur, wie gut der neue Fuehler vorhergesagt wird
+            if k == CHECK_HORIZON and s >= split:
                 (heat if heated else idle).append(abs(error))
         result[room] = {
             "idle": round(sum(idle) / len(idle), 3) if idle else None,
@@ -709,6 +755,51 @@ def evaluate(data: FitInput, values: dict[Name, float], since: float) -> dict[st
     model = _Model(data, names, since=since, thin=False)
     vector = [_to_internal(k, values[(r, k)]) for r, k in names]
     return _check(model, vector)
+
+
+def new_heat_starts(data: FitInput, room: str) -> list[int]:
+    """Vorhersagestarts mit Heizen, die der neue Fuehler gemessen hat (Index der Messpunkte)."""
+    model = _Model(data, [(room, "a")], thin=False)
+    split = model.split.get(room)
+    if split is None:
+        return []
+    valves = model.series[room][1]
+    heat_from = HEATING_SHARE * data.tops.get(room, 1.0)
+    return [
+        s for s in model.starts(room)
+        if s >= split and any(v is not None and v >= heat_from for v in valves[s : s + CHECK_HORIZON])
+    ]
+
+
+def choose_translation(data: FitInput, room: str) -> dict[str, Any]:
+    """Alte Messwerte eines Raums nach einem Fuehlerwechsel umrechnen oder weglassen?
+
+    Entscheidung an Messwerten des neuen Fuehlers, die keine der beiden
+    Anpassungen kennt: angepasst wird bis zur Mitte der Heizstarts nach dem
+    Wechsel, geprueft an der zweiten Haelfte. Ohne genug Heizen am neuen Fuehler
+    (SENSOR_MIN_HEAT) zaehlen von den alten Messwerten nur die Ruhephasen.
+    """
+    heat = new_heat_starts(data, room)
+    result: dict[str, Any] = {"verfahren": "nur Ruhephasen", "heizstarts": len(heat)}
+    if len(heat) < SENSOR_MIN_HEAT:
+        return result
+    since = data.rows[heat[len(heat) // 2]]["t"]
+    known = [row for row in data.rows if row["t"] < since]
+    # Beide Anpassungen starten gleich (ohne die letzte): sonst haette eine Vorsprung
+    scores: dict[str, float] = {}
+    for label, translate in (("nur Ruhephasen", data.translate - {room}), ("umgerechnet", data.translate | {room})):
+        fitted = fit(replace(data, rows=known, translate=translate, start=None))
+        if fitted is None:
+            continue
+        check = evaluate(replace(data, translate=set()), fitted.values, since).get(room) or {}
+        if check.get("heat") is None:
+            continue
+        # beim Heizen zaehlt doppelt: das braucht die Planung (wie im Fenstervergleich)
+        scores[label] = 2 * check["heat"] + (check.get("idle") or 0.0)
+        result[f"fehler_{label.lower().replace(' ', '_')}_k"] = check["heat"]
+    if len(scores) == 2 and scores["umgerechnet"] < scores["nur Ruhephasen"]:
+        result["verfahren"] = "umgerechnet"
+    return result
 
 
 def forget(info: dict[Name, dict[Name, float]], days: float) -> dict[Name, dict[Name, float]]:

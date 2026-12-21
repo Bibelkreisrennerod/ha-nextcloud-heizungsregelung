@@ -70,9 +70,12 @@ class Occupied(StatusEntity, BinarySensorEntity):
         super().__init__(entry, room, "occupied")
 
     @property
-    def is_on(self) -> bool:
+    def is_on(self) -> bool | None:
         now = dt_util.utcnow()
-        data = self._entry.runtime_data.coordinator.data
+        coordinator = self._entry.runtime_data.coordinator
+        if not coordinator.calendar_usable:
+            return None  # ohne Kalender unbekannt, nicht "frei"
+        data = coordinator.data
         return any(
             self._room in event.rooms and not event.all_day and event.start <= now < event.end
             for event in (data.events if data else [])

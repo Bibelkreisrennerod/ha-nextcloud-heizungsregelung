@@ -2,22 +2,34 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import timedelta
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta
 import logging
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_URL, CONF_USERNAME
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .caldav import NextcloudAuthError, NextcloudClient, NextcloudError, RoomEvent
-from .const import CONF_CALENDARS, DAYS_AHEAD, DAYS_BACK, DOMAIN, UPDATE_INTERVAL
+from .const import (
+    CALENDAR_VALID,
+    CONF_CALENDARS,
+    DAYS_AHEAD,
+    DAYS_BACK,
+    DOMAIN,
+    ROOM_MODEL,
+    UPDATE_INTERVAL,
+)
 
 _LOGGER = logging.getLogger(__name__)
+CACHE_VERSION = 1
+CACHE_EVERY = timedelta(hours=1)  # unveraenderte Termine hoechstens so oft speichern (Zeitstempel)
 
 
 @dataclass
@@ -26,6 +38,18 @@ class RoomData:
 
     events: list[RoomEvent] = field(default_factory=list)
     rooms: list[str] = field(default_factory=list)
+    fetched: datetime | None = None  # Stand der Termine; None = noch nie gelesen
+
+
+def events_to_json(events: list[RoomEvent]) -> list[dict[str, Any]]:
+    return [{**asdict(e), "start": e.start.isoformat(), "end": e.end.isoformat()} for e in events]
+
+
+def events_from_json(items: list[dict[str, Any]]) -> list[RoomEvent]:
+    return [
+        RoomEvent(**{**item, "start": datetime.fromisoformat(item["start"]), "end": datetime.fromisoformat(item["end"])})
+        for item in items
+    ]
 
 
 @dataclass
@@ -58,6 +82,72 @@ class RoomCoordinator(DataUpdateCoordinator[RoomData]):
         # gelten fuer ihn die zuletzt gelesenen Termine weiter.
         self._last: dict[str, list[RoomEvent]] = {}
         self._failing: set[str] = set()
+        # Letzter Stand auf der Platte: damit startet die Integration auch, wenn
+        # Nextcloud nicht erreichbar ist (messen, lernen und anzeigen geht ohne Kalender)
+        self._cache: Store = Store(hass, CACHE_VERSION, f"{DOMAIN}.{entry.entry_id}.termine")
+        self._cached: tuple[list[RoomEvent], list[str]] | None = None
+        self._cached_at: datetime | None = None
+
+    @property
+    def calendar_usable(self) -> bool:
+        """Sind die Termine frisch genug, um danach zu heizen?"""
+        fetched = self.data.fetched if self.data is not None else None
+        return fetched is not None and dt_util.utcnow() - fetched <= CALENDAR_VALID
+
+    async def async_start(self) -> bool:
+        """Erster Abruf. Ohne Nextcloud: letzter Stand, sonst nur die bekannten Raeume.
+
+        False, wenn beides fehlt (Neueinrichtung ohne Verbindung).
+        """
+        await self.async_refresh()
+        if self.data is not None:
+            return True
+        cached = await self._async_read_cache()
+        rooms = list(cached.rooms) if cached else []
+        rooms += [room for room in self._registered_rooms() if room not in rooms]
+        if not rooms:
+            return False
+        self.data = RoomData(cached.events if cached else [], rooms, cached.fetched if cached else None)
+        _LOGGER.warning(
+            "Nextcloud nicht erreichbar, starte ohne Kalender (%s Raeume, Termine vom %s)",
+            len(rooms),
+            self.data.fetched or "nie",
+        )
+        return True
+
+    async def _async_read_cache(self) -> RoomData | None:
+        try:
+            stored = await self._cache.async_load()
+            if not stored:
+                return None
+            return RoomData(
+                events_from_json(stored["events"]), list(stored["rooms"]), datetime.fromisoformat(stored["fetched"])
+            )
+        except Exception as err:  # noqa: BLE001 - ein kaputter Stand darf den Start nicht verhindern
+            _LOGGER.warning("Gespeicherte Termine nicht lesbar: %s", err)
+            return None
+
+    def _registered_rooms(self) -> list[str]:
+        """Raeume, fuer die es schon Geraete gibt (Stand vor dem Update auf 0.8)."""
+        registry = dr.async_get(self.hass)
+        rooms = [
+            device.name
+            for device in dr.async_entries_for_config_entry(registry, self.config_entry.entry_id)
+            if device.model == ROOM_MODEL and device.name
+        ]
+        return list(dict.fromkeys(rooms))
+
+    async def _async_write_cache(self, data: RoomData) -> None:
+        current = (data.events, data.rooms)
+        if self._cached == current and self._cached_at and data.fetched - self._cached_at < CACHE_EVERY:
+            return
+        self._cached, self._cached_at = current, data.fetched
+        try:
+            await self._cache.async_save(
+                {"events": events_to_json(data.events), "rooms": data.rooms, "fetched": data.fetched.isoformat()}
+            )
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Termine nicht gespeichert: %s", err)
 
     async def _async_update_data(self) -> RoomData:
         now = dt_util.utcnow()
@@ -97,4 +187,6 @@ class RoomCoordinator(DataUpdateCoordinator[RoomData]):
                     self._known_rooms.append(room)
 
         events.sort(key=lambda event: event.start)
-        return RoomData(events=events, rooms=list(self._known_rooms))
+        data = RoomData(events=events, rooms=list(self._known_rooms), fetched=now)
+        await self._async_write_cache(data)
+        return data

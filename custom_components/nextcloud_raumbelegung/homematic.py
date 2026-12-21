@@ -26,6 +26,8 @@ _LOGGER = logging.getLogger(__name__)
 
 HMIP_DOMAIN = "homematicip_cloud"
 WALL_CHANNELS = ("WALL_MOUNTED_THERMOSTAT", "ROOM_CONTROL")  # Kanaltypen, die mit Wandgeraet anfangen
+SOURCE_RADIATOR = "heizkoerper"  # Fuehler der Heizkoerperthermostate misst die Raumtemperatur
+SOURCE_WALL = "wand:"  # ... ein oder mehrere Wandthermostate (danach ihre Geraete-IDs)
 RADIATOR_CHANNEL = "HEATING_THERMOSTAT_CHANNEL"
 
 
@@ -101,9 +103,33 @@ def group_offset(home: Any, group: Any) -> float | None:
     return sum(values) / len(values) if values else None
 
 
+def group_source(home: Any, group: Any) -> str | None:
+    """Welcher Fuehler misst die Raumtemperatur der Gruppe? None, wenn nicht lesbar."""
+    walls, radiators = [], 0
+    for device in _group_devices(home, group):
+        kinds = [kind for kind, _ in _channels(device)]
+        if any(kind.startswith(WALL_CHANNELS) for kind in kinds):
+            walls.append(str(getattr(device, "id", "")))
+        elif any("THERMOSTAT" in kind for kind in kinds):
+            radiators += 1
+    if walls:
+        return SOURCE_WALL + ",".join(sorted(walls))
+    return SOURCE_RADIATOR if radiators else None
+
+
+def climate_sources(hass: HomeAssistant, entity_ids: Iterable[str]) -> dict[str, str | None]:
+    """Fuehler je Klima-Entitaet (None, wenn er sich nicht lesen laesst)."""
+    return _per_group(hass, entity_ids, group_source)
+
+
 def climate_offsets(hass: HomeAssistant, entity_ids: Iterable[str]) -> dict[str, float | None]:
     """Offset je Klima-Entitaet (None, wenn er sich nicht lesen laesst)."""
-    result: dict[str, float | None] = {}
+    return _per_group(hass, entity_ids, group_offset)
+
+
+def _per_group(hass: HomeAssistant, entity_ids: Iterable[str], read: Any) -> dict[str, Any]:
+    """read(home, group) fuer die Homematic-Gruppe jeder Klima-Entitaet."""
+    result: dict[str, Any] = {}
     entity_ids = list(entity_ids)
     try:
         homes = _homes(hass)
@@ -118,9 +144,9 @@ def climate_offsets(hass: HomeAssistant, entity_ids: Iterable[str]) -> dict[str,
                 groups = getattr(home, "groups", None) or []
                 group = next((g for g in groups if getattr(g, "id", None) and g.id in unique_id), None)
                 if group is not None:
-                    result[entity_id] = group_offset(home, group)
+                    result[entity_id] = read(home, group)
                     break
     except Exception:  # noqa: BLE001 - nur lesen, nie die Regelung stoeren
-        _LOGGER.debug("Offset der Thermostate nicht lesbar", exc_info=True)
+        _LOGGER.debug("Thermostate nicht lesbar", exc_info=True)
         return {entity_id: None for entity_id in entity_ids}
     return result

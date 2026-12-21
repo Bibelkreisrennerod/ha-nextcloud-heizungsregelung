@@ -12,6 +12,8 @@ lernen.
 | `test_archive.py` | Messpunkt-Archiv: Speichern und Lesen (ein Jahr, sechs Räume), Dubletten, Kürzen auf 365 Tage, Übernahme der Liste „rows“ aus 0.7.0, Anpassungsfenster, Ausdünnen langer Fenster, Fenstervergleich an 20 Tagen nachgebildeter Messungen; Rückgabewert 1 bei Fehlern |
 | `test_targets.py` | Regeln, Temperatur-Tags (Wort „Temperatur“ Pflicht, Raum nur wenn gebucht, unrealistische Werte), Tags aus CalDAV, Sollwert je Termin im Planer; Rückgabewert 1 bei Fehlern |
 | `test_offset.py` | Offset der Thermostate: Lesen aus nachgebildeter Homematic-IP-Bibliothek (Heizkörper- und Wandthermostat, Gruppe ohne Geräteliste), Umrechnen der Messpunkte auf den aktuellen Offset, Vorgeschichte des Learners; Rückgabewert 1 bei Fehlern |
+| `test_offline.py` | Betrieb ohne Nextcloud: Start mit bekannten Räumen oder gespeichertem Stand, Messen läuft weiter, Heizgruppen zurück ans Homematic-Profil, Übernahme bei Rückkehr; Rückgabewert 1 bei Fehlern |
+| `test_sensor_change.py` | Fühlerwechsel (etwa 3 min): Heizkörperfühler zeigt beim Heizen bis 8 K mehr, dann Wandthermostat und ein Testlauf; Erkennen, Offset je Fühler, Aufheizdauer (21.12.2026: wahr 180 min, getrennt 180, gemischt 100); Rückgabewert 1 bei Fehlern |
 | `test_stokercloud.py` | Auswertung einer StokerCloud-Antwort wie vom Kessel der Gemeinde: Kesseltemperatur, Warmwasser-Ist (nicht die Schaltdifferenz), Leistung in kW und Prozent der Nennleistung |
 
 Reihenfolge: erst `test_learn.py`, dann `test_plan.py`.

@@ -19,6 +19,11 @@ Homematic-Modus "Manuell" (hvac_mode "heat"): das Homematic-Profil greift
 dann nicht ein. Wird die Automatik ausgeschaltet, setzt die Steuerung die
 Gruppen zurueck in den Automodus, und das bisherige Homematic-Profil gilt
 sofort wieder. Faellt Home Assistant aus, bleibt der letzte Sollwert stehen.
+
+Ohne Nextcloud laeuft alles ausser der Steuerung weiter (messen, lernen,
+anzeigen, Kalibrierlauf). Gesteuert wird mit dem letzten Stand der Termine,
+solange er frisch genug ist (CALENDAR_VALID); danach oder ohne Stand gehen die
+Heizgruppen an ihr Homematic-Profil zurueck, bis der Kalender wieder da ist.
 """
 
 from __future__ import annotations
@@ -88,7 +93,7 @@ from .const import (
 from .archive import RowArchive
 from .history import ReplayResult, RoomSeries, Series, replay
 from .ids import room_unique_id
-from .homematic import climate_offsets
+from .homematic import HMIP_DOMAIN, SOURCE_WALL, climate_offsets, climate_sources
 from .learning import COMPARE_MIN_DAYS, MODEL_VERSION, Learner, RoomSample, flow_share
 from .physics import PlantParams, PlantState, RoomParams, plant_step, solo_minutes, valve
 from .planning import (
@@ -109,6 +114,7 @@ SAMPLE_HOURS = SAMPLE_INTERVAL.total_seconds() / 3600
 SAVE_EVERY = timedelta(minutes=30)  # nach normalen Messpunkten hoechstens so oft speichern
 ARCHIVE_SAVE_EVERY = timedelta(hours=3)  # Messpunkt-Archiv (eigene Datei) so oft schreiben
 HISTORY_DAYS = 14  # so weit zurueck aus dem Recorder lernen (er haelt meist 10 Tage)
+SOURCE_CONFIRM = 3  # Takte, bis ein anderer Fuehler als Wechsel gilt (Neuladen von Homematic IP)
 BOOTSTRAP_DELAY = 120  # s nach dem Start, damit alle Entitaeten geladen sind
 
 
@@ -326,6 +332,11 @@ class HeatingController:
         self._unsub_bootstrap: Callable[[], None] | None = None
         self._late_notified: dict[str, datetime] = {}  # Raum -> gemeldete Uhrzeit "warm um"
         self._area_map: dict[tuple[str, str], list[str]] = {}  # (Bereich, Domain) -> Entitaeten, je Takt
+        # Fuehler je Raum (homematic.group_source); None = noch nie gelesen
+        self.sensor_sources: dict[str, str] = {}
+        self._source_pending: dict[str, tuple[str, datetime, int]] = {}  # (Fuehler, zuerst gesehen, Takte)
+        self._calendar_ok: bool | None = None  # letzter Takt: Termine frisch genug?
+        self._handover: set[str] = set()  # Raeume, die noch ans Homematic-Profil zurueckgehen
         self._duty_entity: str | None = None
         self._duty_lookup_at: datetime | None = None
 
@@ -343,6 +354,7 @@ class HeatingController:
         self._bootstrapped = bool(data.get("bootstrapped"))
         self.offset_log = data.get("offset_log") or {}
         self.calibration_log = data.get("calibration_log") or []
+        self.sensor_sources = data.get("sensor_sources") or {}
         if data.get("calibration"):
             # Ein Kalibrierlauf ueberlebt einen Neustart; sonst blieben seine
             # Sollwerte im Modus Manuell stehen.
@@ -440,6 +452,7 @@ class HeatingController:
             "offset_log": self.offset_log,
             "calibration": self.calibration.to_dict() if self.calibration else None,
             "calibration_log": self.calibration_log,
+            "sensor_sources": self.sensor_sources,
         }
 
     def _save(self, urgent: bool = True) -> None:
@@ -464,7 +477,7 @@ class HeatingController:
         return bool(self.runtime.settings.get((room, "automatic"), 1.0 if room is not None else 0.0))
 
     def controlled(self, room: str) -> bool:
-        return self.enabled(None) and self.enabled(room)
+        return self.enabled(None) and self.enabled(room) and self.runtime.coordinator.calendar_usable
 
     def room_params(self, room: str) -> RoomParams:
         return self.learner.room_params(room, PRIOR_PREHEAT_MIN)
@@ -554,6 +567,12 @@ class HeatingController:
         # "andere_raeume", in einigen Stunden aber selten mehr als 2 K unter die Absenkung
         follow = self._calibration_followup(known, max(others, setback - 2.0), now)
         horizon = now + CALIBRATION_WAIT + timedelta(hours=hours + 1) + follow
+        if not self.runtime.coordinator.calendar_usable:
+            self._notify(
+                "calibration_calendar",
+                "Kalibrierlauf ohne Kalender",
+                "Nextcloud ist nicht erreichbar. Ob Räume gebucht sind, konnte nicht geprüft werden.",
+            )
         busy = sorted(
             {
                 room
@@ -659,6 +678,72 @@ class HeatingController:
             self.hass.async_create_task(self.async_stop_calibration("beendet"))
         elif now - calibration.started > timedelta(hours=calibration.hours):
             self.hass.async_create_task(self.async_stop_calibration("abgebrochen (Zeit überschritten)"))
+
+    # ---------------------------------------------------------- Fuehlerwechsel
+
+    def _update_sources(self, rooms: list[str], now: datetime) -> None:
+        """Merken, welcher Fuehler je Raum misst, und einen Wechsel dem Lerner melden.
+
+        Beim ersten Lesen (Update auf 0.8, Raum neu) ist der fruehere Fuehler
+        unbekannt: gibt es ein Wandthermostat erst seit Kurzem in Home Assistant,
+        wurde bis dahin am Heizkoerper gemessen.
+        """
+        for room in rooms:
+            climates, _ = self._climates(room)
+            found = list(climate_sources(self.hass, climates).values()) if climates else []
+            if not found or None in found:
+                continue
+            source = "|".join(sorted(found))
+            known = self.sensor_sources.get(room)
+            if source == known:
+                self._source_pending.pop(room, None)
+                continue
+            created = self._wall_created(source)
+            archive = self.learner.archive
+            if known is None:
+                self.sensor_sources[room] = source
+                if created is None or archive.first is None or created < archive.first + 86400:
+                    self._save()
+                    continue
+                when = created
+            else:
+                pending = self._source_pending.get(room)
+                seen, count = (pending[1], pending[2] + 1) if pending and pending[0] == source else (now, 1)
+                if count < SOURCE_CONFIRM:
+                    self._source_pending[room] = (source, seen, count)
+                    continue
+                self._source_pending.pop(room, None)
+                self.sensor_sources[room] = source
+                # Kam das Thermostat dazu, waehrend die Integration nicht mass: Anlagezeitpunkt
+                when = created if created is not None and created > (archive.last or 0) else seen.timestamp()
+            self.learner.register_sensor_change(room, when)
+            self._force_plan = True
+            self._save()
+            at = dt_util.as_local(datetime.fromtimestamp(when, tz=dt_util.UTC)).strftime("%d.%m. %H:%M")
+            _LOGGER.info("%s: anderer Temperaturfuehler seit %s (%s)", room, at, source)
+            self._notify(
+                f"sensor_{room}",
+                f"{room}: neuer Temperaturfühler",
+                f"Seit {at} misst in {room} "
+                + ("ein Wandthermostat" if SOURCE_WALL in source else "das Heizkörperthermostat")
+                + " die Raumtemperatur. Frühere Messwerte zählen weiter: Ruhephasen sofort, Heizvorgänge "
+                "umgerechnet, sobald der neue Fühler mindestens 3 Stunden Heizen gemessen hat und das "
+                "Umrechnen genauer ist. Ein Kalibrierlauf für diesen Raum liefert das am schnellsten.",
+            )
+
+    def _wall_created(self, source: str) -> float | None:
+        """Seit wann Home Assistant das juengste Wandthermostat kennt (Sekunden)."""
+        registry = dr.async_get(self.hass)
+        times = []
+        for part in source.split("|"):
+            if not part.startswith(SOURCE_WALL):
+                continue
+            for device_id in part.removeprefix(SOURCE_WALL).split(","):
+                device = registry.async_get_device(identifiers={(HMIP_DOMAIN, device_id)})
+                created = getattr(device, "created_at", None)
+                if created is not None:
+                    times.append(created.timestamp())
+        return max(times, default=None)
 
     # --------------------------------------------------------------- Eingaben
 
@@ -966,6 +1051,9 @@ class HeatingController:
                 "current": next((e for e in events if e.start <= now), None),
                 "upcoming": next((e for e in events if e.start > now), None),
             }
+
+        self._update_sources(list(data.rooms), now)
+        await self._check_calendar()
 
         # ---- 2: Messpunkt fuers Lernen, Pufferreserve
         if not self._learning_history and (self._sample_at is None or now - self._sample_at >= SAMPLE_INTERVAL):
@@ -1305,12 +1393,10 @@ class HeatingController:
                     boiler_power.append((state.last_updated, math.nan))
             fresh = Learner()
             old = self.learner
+            self._update_sources(list(sources), end)
+            fresh.sensor_changes = dict(old.sensor_changes)
             for room, (_climates, valves) in sources.items():
-                stats = fresh.room_stats(room)
-                stats.valves = max(1, len(valves))
-                previous = old.rooms.get(room)
-                if previous is not None:
-                    stats.ratios, stats.cycles = list(previous.ratios), previous.cycles
+                fresh.room_stats(room).valves = max(1, len(valves))
             prior = {room: PRIOR_PREHEAT_MIN for room in sources}
             result = await self.hass.async_add_executor_job(
                 replay,
@@ -1325,6 +1411,12 @@ class HeatingController:
                 boiler_power,
                 self._calibration_spans(end),
             )
+            # Sicherheitsfaktoren bleiben, ausser sie stammen noch vom frueheren Fuehler
+            for room in sources:
+                previous = old.rooms.get(room)
+                if previous is not None and old.sensor_applied.get(room) == old.sensor_changes.get(room):
+                    stats = fresh.room_stats(room)
+                    stats.ratios, stats.cycles = list(previous.ratios), previous.cycles
             # Das Archiv der Messpunkte bleibt (es reicht weiter zurueck als der
             # Recorder); die gerade gelesenen Messpunkte fuellen nur Luecken
             fresh.attach_archive(old.archive)
@@ -1923,6 +2015,17 @@ class HeatingController:
                 "austausch_unsicherheit_pro_h": sigma.get(f"{room}|k"),
                 "aufheizdauer_prozent": round(100 * (fit.get("duration_sigma") or {}).get(room, 0.0)),
             }
+            change = self.learner.sensor_changes.get(room)
+            if change is not None:
+                item = (fit.get("sensors") or {}).get(room) or {}
+                rooms[room]["fuehlerwechsel"] = {
+                    "seit": _local(datetime.fromtimestamp(change, tz=dt_util.UTC)),
+                    "alte_messwerte": item.get("verfahren") or "nicht mehr im Fenster",
+                    "heizstarts_neuer_fuehler": item.get("heizstarts"),
+                    "fehler_umgerechnet_k": item.get("fehler_umgerechnet_k"),
+                    "fehler_nur_ruhephasen_k": item.get("fehler_nur_ruhephasen_k"),
+                    "alter_fuehler_zeigt_beim_heizen_mehr_k": (fit.get("values") or {}).get(f"{room}|excess"),
+                }
         return {
             "rms": fit.get("rms"),
             "zeitpunkt": _local(datetime.fromtimestamp(fit["time"], tz=dt_util.UTC)) if fit.get("time") else None,
@@ -1969,6 +2072,8 @@ class HeatingController:
         heating = sum(1 for room in self.rooms.values() if room.status.get("demand"))
         return {
             "automatik": self.enabled(None),
+            "kalender_ok": self.runtime.coordinator.calendar_usable,
+            "kalender_stand": _local(self.runtime.coordinator.data.fetched),
             "aussen": outside,
             "vorlauf": flow,
             "kesseltemperatur": self.boiler.flow if self._boiler_fresh() is not None else None,
@@ -2008,9 +2113,37 @@ class HeatingController:
             self._notify(
                 "nextcloud",
                 "Nextcloud nicht erreichbar",
-                "Die Raumbuchungen konnten seit über 30 Minuten nicht gelesen werden. "
-                "Die Steuerung plant mit dem zuletzt bekannten Stand.",
+                "Die Raumbuchungen konnten seit über 30 Minuten nicht gelesen werden "
+                f"({self.runtime.coordinator.last_exception}). "
+                + (
+                    "Die Steuerung plant mit dem zuletzt bekannten Stand"
+                    f" ({_local(self.runtime.coordinator.data.fetched)})."
+                    if self.runtime.coordinator.calendar_usable
+                    else "Gesteuert wird nicht, es gilt das Homematic-Profil. Messen, Lernen und "
+                    "Anzeigen laufen weiter."
+                ),
             )
+
+    async def _check_calendar(self) -> None:
+        """Ohne brauchbare Termine die Heizgruppen einmal ans Homematic-Profil zurueckgeben."""
+        usable = self.runtime.coordinator.calendar_usable
+        if usable != self._calendar_ok:
+            if usable:
+                self._handover.clear()
+                if self._calendar_ok is not None:
+                    self.resume(None)  # Sollwerte des Profils sind keine Handverstellung
+            elif self.enabled(None):
+                self._handover = {room for room in self.rooms if self.enabled(room)}
+            self._calendar_ok = usable
+        if not self.enabled(None) or (self.calibration is not None and self.calibration.running):
+            return
+        for room in list(self._handover):
+            climates, _ = self._climates(room)
+            states = [self.hass.states.get(c) for c in climates]
+            if any(s is None or s.state in (STATE_UNAVAILABLE, STATE_UNKNOWN) for s in states):
+                continue  # nach einem Neustart meldet Homematic IP erst spaeter Werte
+            await self._release(room, "Kalender fehlt")
+            self._handover.discard(room)
 
     def _notify(self, key: str, title: str, message: str) -> None:
         persistent_notification.async_create(
