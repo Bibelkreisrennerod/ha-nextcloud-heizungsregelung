@@ -95,6 +95,9 @@ class RoomParams:
     sat: float | None = None
     # Waermeaustausch mit den Nachbarraeumen (1/h) bei offenen Tueren
     k: float = 0.0
+    # Nur fuer Messwerte vor einem Fuehlerwechsel (estimation.py): so viel K zeigte
+    # der alte Fuehler am Heizkoerper bei voller Waermeabgabe mehr an als der Raum
+    excess: float = 0.0
 
     def heat(self, opening: float) -> float:
         """Anteil der vollen Heizkoerperleistung bei dieser Ventilstellung."""
@@ -263,6 +266,11 @@ class Delay:
         older = self._history[-2 - self._whole]
         delayed = (1.0 - self._part) * newer + self._part * older
         self._state += (delayed - self._state) * self._factor
+        return self._state
+
+    @property
+    def state(self) -> float:
+        """Waermeabgabe des Heizkoerpers im letzten Schritt."""
         return self._state
 
 

@@ -16,7 +16,7 @@ sys.modules["homeassistant.components"].persistent_notification=pn
 ce=mod("homeassistant.config_entries"); 
 class ConfigEntry: pass
 ce.ConfigEntry=ConfigEntry
-c=mod("homeassistant.const"); c.STATE_UNAVAILABLE="unavailable"; c.STATE_UNKNOWN="unknown"
+c=mod("homeassistant.const"); c.CONF_PASSWORD="password"; c.CONF_URL="url"; c.CONF_USERNAME="username"; c.STATE_UNAVAILABLE="unavailable"; c.STATE_UNKNOWN="unknown"
 core=mod("homeassistant.core"); core.HomeAssistant=object; core.callback=lambda f:f
 class Area:
     def __init__(s,i,n): s.id=i; s.name=n
@@ -30,11 +30,14 @@ class ER:
     def async_get(s,eid): return s.entities.get(eid)
     def async_get_entity_id(s,domain,platform,unique_id): return None
 class DR:
+    devices=[]  # Objekte mit name, model, identifiers, created_at
     def async_get(s,i): return None
+    def async_get_device(s,identifiers=None,connections=None): return next((d for d in DR.devices if d.identifiers & identifiers),None)
 REG={}
 arm=mod("homeassistant.helpers.area_registry"); arm.async_get=lambda h: REG["ar"]
 erm=mod("homeassistant.helpers.entity_registry"); erm.async_get=lambda h: REG["er"]
 drm=mod("homeassistant.helpers.device_registry"); drm.async_get=lambda h: DR()
+drm.async_entries_for_config_entry=lambda reg,entry_id: list(DR.devices)
 h=sys.modules["homeassistant.helpers"]; h.area_registry=arm; h.entity_registry=erm; h.device_registry=drm
 dm=mod("homeassistant.helpers.dispatcher"); dm.async_dispatcher_send=lambda *a:None
 ev=mod("homeassistant.helpers.event"); ev.async_track_time_interval=lambda h,cb,iv: (lambda:None)
@@ -104,3 +107,14 @@ def get_significant_states(hass,start,end=None,entity_ids=None,**kw):
     return out
 hist.get_significant_states=get_significant_states
 rec.history=hist
+
+# DataUpdateCoordinator: nur Abruf und Fehlerstatus
+uc=mod("homeassistant.helpers.update_coordinator")
+class UpdateFailed(Exception): pass
+class DataUpdateCoordinator:
+    def __class_getitem__(cls,item): return cls
+    def __init__(s,hass,logger,config_entry=None,name=None,update_interval=None): s.hass=hass; s.config_entry=config_entry; s.data=None; s.last_update_success=True; s.last_exception=None
+    async def async_refresh(s):
+        try: s.data=await s._async_update_data(); s.last_update_success=True; s.last_exception=None
+        except UpdateFailed as err: s.last_update_success=False; s.last_exception=err
+uc.UpdateFailed=UpdateFailed; uc.DataUpdateCoordinator=DataUpdateCoordinator

@@ -17,7 +17,7 @@ EXPLANATIONS: dict[str, str] = {
     ),
     # Raum: Zustand und Plan
     "heating_demand": "An, solange die Steuerung den Raum aufheizt oder warm hält (Komfort-Sollwert). Attribut „zieltemperatur“: Ziel des laufenden oder nächsten Termins, „ziel_grund“ sagt, woher es kommt (Regel, Angabe im Termin oder Komforttemperatur des Raums).",
-    "occupied": "An während eines Termins im Nextcloud-Kalender, der diesen Raum belegt.",
+    "occupied": "An während eines Termins im Nextcloud-Kalender, der diesen Raum belegt. Unbekannt, solange kein aktueller Kalenderstand vorliegt.",
     "room_temperature": "Gemessene Raumtemperatur, gemittelt über die Heizgruppen des Raums.",
     "thermostat_offset": "Am Thermostat eingestellter Temperatur-Offset (Homematic-App), aus Homematic IP Cloud "
     "gelesen. Die angezeigte Raumtemperatur enthält ihn schon. Wird er verstellt, rechnet die "
@@ -87,7 +87,7 @@ EXPLANATIONS: dict[str, str] = {
     ),
     "global_status": (
         "Was die Steuerung gerade tut: 'Automatik aus' (nur beobachten und lernen), 'n Räume heizen' "
-        "(Automatik an) oder der Stand eines Kalibrierlaufs. Das Attribut plan zeigt den aktuellen Heizplan."
+        "(Automatik an) oder der Stand eines Kalibrierlaufs. Fehlt der Kalender, gilt das Homematic-Profil. Das Attribut plan zeigt den aktuellen Heizplan."
     ),
     "global_buffer_reserve": (
         "Geschätzte nutzbare Wärme im Pufferspeicher in Prozent der Pufferkapazität. Ohne Puffersensoren "
@@ -112,7 +112,8 @@ EXPLANATIONS: dict[str, str] = {
         "der Kennlinie, 1 = keine) und den "
         "Wärmeaustausch mit den Nachbarräumen; „tueren“: wie "
         "oft die Türen einer Raumgruppe laut Schätzung offen waren; „grenzen“: Werte am Rand des "
-        "Rechenbereichs (dann passt das Modell für diesen Raum nicht)."
+        "Rechenbereichs (dann passt das Modell für diesen Raum nicht). „fuehlerwechsel“ je Raum: seit wann ein "
+        "anderer Fühler misst und wie die älteren Messwerte zählen (nur Ruhephasen oder umgerechnet)."
     ),
     "global_test_run": (
         "Der Kalibrierlauf, der die Unsicherheit der gelernten Werte am stärksten verkleinern würde, "

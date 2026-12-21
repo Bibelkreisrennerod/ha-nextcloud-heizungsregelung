@@ -63,10 +63,10 @@ def physics():
 class Entry:
     entry_id="e1"; options={"flow_sensor":"sensor.flow"}
 class Coord:
-    last_update_success=True
+    last_update_success=True; last_exception=None; calendar_usable=True
     def __init__(s): s.data=None
 class Data:
-    def __init__(s,events,rooms): s.events=events; s.rooms=rooms
+    def __init__(s,events,rooms): s.events=events; s.rooms=rooms; s.fetched=stubs.NOW[0]
 class RT:
     def __init__(s): s.coordinator=Coord(); s.settings={}; s.controller=None
 rt=RT(); rt.settings[("Saal","preheat")]=240.0; rt.settings[("Saal","priority")]=1.0; rt.settings[("Nebenraum (groß)","priority")]=2.0

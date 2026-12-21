@@ -12,7 +12,7 @@ from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import slugify
 
-from .const import DOMAIN
+from .const import DOMAIN, ROOM_MODEL
 from .explanations import Explained
 from .ids import room_unique_id  # noqa: F401  (weiter hier importierbar)
 
@@ -31,7 +31,7 @@ def room_device_info(entry: ConfigEntry, room: str | None) -> DeviceInfo:
         identifiers={(DOMAIN, f"{entry.entry_id}_{slugify(room)}")},
         name=room,
         manufacturer="Nextcloud",
-        model="Raum",
+        model=ROOM_MODEL,
         entry_type=DeviceEntryType.SERVICE,
     )
 

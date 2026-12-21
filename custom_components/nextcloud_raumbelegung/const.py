@@ -27,6 +27,10 @@ BOILER_INTERVAL = timedelta(minutes=5)  # Abruf StokerCloud
 BOILER_ALERT_AFTER = timedelta(hours=2)
 DAYS_BACK = 1
 DAYS_AHEAD = 7
+# So lange wird nach einem gespeicherten Stand der Termine geheizt: er reicht
+# DAYS_AHEAD voraus, die Planung braucht davon etwa einen Tag Vorlauf
+CALENDAR_VALID = timedelta(days=DAYS_AHEAD - 1)
+ROOM_MODEL = "Raum"  # Geraetemodell der Raeume
 
 # Einstellungen: Schluessel -> Standardwert. Raumwerte gelten je Raum,
 # globale Werte fuer die ganze Anlage.

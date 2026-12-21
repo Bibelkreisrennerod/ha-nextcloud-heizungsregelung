@@ -63,6 +63,11 @@ class _Cursor:
         when, value = series[self._index]
         return value if self._max_age is None or moment - when <= self._max_age else None
 
+    @property
+    def when(self) -> datetime | None:
+        """Zeitpunkt des zuletzt gelesenen Werts."""
+        return self._series[self._index][0] if self._index >= 0 else None
+
 
 def _mean(values: list[float | None]) -> float | None:
     known = [v for v in values if v is not None]
@@ -131,7 +136,16 @@ def replay(
             elif target is not None:
                 opening = valve(target, temp, learner.curve(name))
             forced = any((c.at(moment) or 0.0) > 0.5 for c in boosts)
-            offset = next((v for v in (c.at(moment) for c in offsets) if v is not None), None)
+            # Nach einem Fuehlerwechsel gilt der Offset des alten Fuehlers nicht weiter
+            change = learner.sensor_changes.get(name)
+            offset = next(
+                (
+                    v for v, c in ((c.at(moment), c) for c in offsets)
+                    if v is not None
+                    and not (change is not None and moment.timestamp() >= change > c.when.timestamp())
+                ),
+                None,
+            )
             samples[name] = RoomSample(
                 moment, temp, opening, target, measured=measured, forced=forced, offset=offset
             )

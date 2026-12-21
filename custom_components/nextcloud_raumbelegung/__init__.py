@@ -9,7 +9,7 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.typing import ConfigType
@@ -103,7 +103,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     _remove_old_entities(hass, entry)
     _tidy_entity_ids(hass, entry)
     coordinator = RoomCoordinator(hass, entry)
-    await coordinator.async_config_entry_first_refresh()
+    if not await coordinator.async_start():
+        raise ConfigEntryNotReady(f"Nextcloud nicht erreichbar: {coordinator.last_exception}")
     runtime = RuntimeData(coordinator=coordinator)
     entry.runtime_data = runtime
     # Erst die Entitaeten (sie stellen die gespeicherten Einstellungen wieder her),
