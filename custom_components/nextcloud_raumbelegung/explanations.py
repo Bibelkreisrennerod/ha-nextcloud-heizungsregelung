@@ -107,8 +107,9 @@ EXPLANATIONS: dict[str, str] = {
     "global_boiler_rated": "Höchste in letzter Zeit gemessene Kesselleistung in kW (StokerCloud). Nur zur Anzeige; das Modell rechnet in Anteilen der Nennleistung.",
     "global_boiler_startup": "Wie lange der Kessel nach dem Anfordern braucht, bis er Leistung liefert.",
     "global_calibration": (
-        "Stand des Kalibrierlaufs (Dienst kalibrierlauf): 'kein Lauf', 'wartet auf Ruhe' (90 min, bis der Puffer "
-        "voll ist) oder 'läuft'. Das Attribut zeigt die letzte Auswertung."
+        "Stand des Kalibrierlaufs (Dienst kalibrierlauf): 'kein Lauf', 'wartet auf Ruhe' oder 'läuft'. Er beginnt, "
+        "wenn 30 min kein Raum aufgeheizt hat und der Fühler im Speicher mindestens 55 °C zeigt, sonst nach 90 min. "
+        "Worauf er wartet und wann er voraussichtlich beginnt, steht im Attribut „lauf“."
     ),
     "global_model_fit": (
         "Mittlerer Fehler (K), mit dem das Modell bei der letzten Anpassung (alle 12 h) die gemessenen "

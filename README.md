@@ -10,7 +10,7 @@ Raum (`CUTYPE=ROOM`). Die eingebaute CalDAV-Integration von Home Assistant
 gibt diese Information nicht weiter, deshalb fragt diese Integration
 Nextcloud direkt ab.
 
-> Stand: Version 0.9.0. Modell, Lernen und Planung sind mit Simulationen
+> Stand: Version 0.9.1. Modell, Lernen und Planung sind mit Simulationen
 > getestet, der Betrieb mit echten Thermostaten steht noch aus.
 
 ## Was die Steuerung macht
@@ -288,8 +288,12 @@ Nextcloud direkt ab.
 - **Kalibrierlauf:** Der Dienst `nextcloud_raumbelegung.kalibrierlauf` heizt
   an einem freien Tag einen oder mehrere Räume unter idealen Bedingungen auf
   (Puffer voll, andere Räume tiefer abgesenkt). Zwei Läufe reichen für den
-  Anfang: der Saal allein, dann alle kleinen Räume zusammen. Er wartet, bis
-  90 Minuten lang kein Raum aufgeheizt hat, und gibt die Räume danach zurück.
+  Anfang: der Saal allein, dann alle kleinen Räume zusammen. Er beginnt,
+  wenn 30 Minuten lang kein Raum aufgeheizt hat und der Fühler im Speicher
+  („Warmwasser“ aus StokerCloud) mindestens 55 °C zeigt, sonst nach 90 Minuten.
+  Worauf er wartet und wann er voraussichtlich beginnt, steht im Attribut `lauf`
+  des Sensors „Kalibrierung“; ein kurzer Neustart unterbricht die Ruhezeit nicht.
+  Danach gibt er die Räume zurück.
 - **Kesseldaten (optional):** Mit dem StokerCloud-Anlagennamen (z. B.
   „nawatec“ aus `stokercloud.dk/dev/nawatec.html`) liest die Integration
   Kesseltemperatur, Warmwasser, Leistung und Status des NBE-Kessels, nur

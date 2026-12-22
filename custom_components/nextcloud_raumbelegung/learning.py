@@ -47,7 +47,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 import math
 from typing import Any
 
@@ -83,6 +83,7 @@ HEAT_WINDOW = 3  # Messpunkte (15 min)
 VALVE_CLOSED = 0.03
 # Schwellen fuer "offen" gelten relativ zur Hoechstoeffnung des Raums (Kennlinie):
 # die Homematic-Thermostate oeffnen je nach Heizkoerper nur bis 50..90 %.
+QUIET_GAP = timedelta(minutes=20)  # so lange ohne Messpunkt gilt die Ruhe noch als ununterbrochen
 VALVE_OPEN = 0.7
 VALVE_MIN_GAIN = 0.1  # darunter ist der Gewinn je Ventiloeffnung zu unsicher
 CURVE_SETTLE = timedelta(minutes=10)  # nach einer Sollwertaenderung erst so lange warten
@@ -271,7 +272,13 @@ class Learner:
         self.compare_state: dict[str, Any] | None = data.get("compare")
         # Ein neuer Lerner rechnet schon nach dem aktuellen Modell
         self.model_version: int = data.get("model_version", 0) if data else MODEL_VERSION
-        self._quiet_since: datetime | None = None  # seit wann kein Raum aufheizt (Ventile < VALVE_OPEN)
+        # Seit wann kein Raum aufheizt (Ventile < VALVE_OPEN) und wann zuletzt gemessen;
+        # ein kurzer Neustart unterbricht die Ruhe nicht
+        self._quiet_since: datetime | None = None
+        self._quiet_at: datetime | None = None
+        quiet = data.get("quiet") or []
+        if len(quiet) == 2:
+            self._quiet_since, self._quiet_at = (datetime.fromtimestamp(float(v), UTC) for v in quiet)
         # Fuehlerwechsel je Raum: Zeit (Sekunden) des letzten Wechsels und fuer
         # welchen Wechsel die Einzelschaetzungen schon neu begonnen haben
         self.sensor_changes: dict[str, float] = dict(data.get("sensor_changes") or {})
@@ -289,6 +296,9 @@ class Learner:
             "fit": self.fit_state,
             "compare": self.compare_state,
             "model_version": self.model_version,
+            "quiet": [self._quiet_since.timestamp(), self._quiet_at.timestamp()]
+            if self._quiet_since is not None and self._quiet_at is not None
+            else None,
             "sensor_changes": self.sensor_changes,
             "sensor_applied": self.sensor_applied,
         }
@@ -470,6 +480,10 @@ class Learner:
         del stats.ratios[:-30]
         stats.cycles += 1
 
+    def quiet_since(self) -> datetime | None:
+        """Seit wann kein Raum aufheizt (None, solange einer aufheizt oder noch nichts gemessen ist)."""
+        return None if self._episode is not None else self._quiet_since
+
     def quiet_for(self, now: datetime) -> timedelta:
         """Wie lange schon kein Raum aufheizt (0, solange einer aufheizt).
 
@@ -558,6 +572,9 @@ class Learner:
         self._outside.append((now, outside, buffer_fraction))
         rooms = {name: self._sensor_sample(name, sample) for name, sample in rooms.items()}
         tops = {name: top_opening(self.curve(name)) for name in rooms}
+        if self._quiet_at is not None and now - self._quiet_at > QUIET_GAP:
+            self._quiet_since = None  # zu lange nicht gemessen: dazwischen koennte geheizt worden sein
+        self._quiet_at = now
         if all((sample.valve or 0.0) < VALVE_OPEN * tops[name] for name, sample in rooms.items()):
             self._quiet_since = self._quiet_since or now
         else:
@@ -1074,8 +1091,8 @@ class Learner:
             rested = self._last_episode_end is None or now - self._last_episode_end >= timedelta(minutes=90)
             episode = self._episode = {
                 "start": now,
-                # Ein Kalibrierlauf beginnt erst nach 90 min Ruhe und ist damit
-                # schon "rested". Nicht pauschal setzen: wird ein Lauf geteilt
+                # Ein Kalibrierlauf beginnt nach 90 min Ruhe und ist damit schon
+                # "rested", oder frueher mit gemessen vollem Puffer (buffer_fraction). Nicht pauschal setzen: wird ein Lauf geteilt
                 # (laenger als MAX_EPISODE oder Ventile zwischendurch 30 min zu),
                 # begaenne die Folgephase sonst faelschlich mit vollem Puffer.
                 "rested": rested,
