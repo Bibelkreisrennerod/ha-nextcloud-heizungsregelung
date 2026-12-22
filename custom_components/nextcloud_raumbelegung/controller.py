@@ -44,8 +44,8 @@ from typing import Any, Callable
 
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
@@ -64,6 +64,7 @@ from .const import (
     CALL_TIMEOUT,
     CALIBRATION_OTHERS_DROP,
     CALIBRATION_REST,
+    CALIBRATION_REST_FULL,
     CALIBRATION_WAIT,
     COMMAND_RETRY_WINDOW,
     CONF_DUTY_CYCLE_SENSOR,
@@ -324,6 +325,7 @@ class HeatingController:
         self._boiler_at: datetime | None = None
         self._boiler_error: str | None = None
         self._unsub: Callable[[], None] | None = None
+        self._unsub_stop: Callable[[], None] | None = None
         self._lock = asyncio.Lock()
         self._sent: list[datetime] = []  # eigene Befehle der letzten Stunde
         self._bootstrapped = False  # schon einmal aus der Historie gelernt
@@ -378,6 +380,7 @@ class HeatingController:
             except (KeyError, TypeError, ValueError):
                 self.calibration = None
         self._unsub = async_track_time_interval(self.hass, self._async_tick, CONTROL_INTERVAL)
+        self._unsub_stop = self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._async_on_shutdown)
         self._relearn = self._bootstrapped and self.learner.model_version < MODEL_VERSION
         if not self._bootstrapped or self._relearn:
             # Beim ersten Start aus der Historie lernen; bis dahin nicht live messen,
@@ -403,6 +406,17 @@ class HeatingController:
         if self._unsub_bootstrap:
             self._unsub_bootstrap()
             self._unsub_bootstrap = None
+        if self._unsub_stop:
+            self._unsub_stop()
+            self._unsub_stop = None
+        await self._async_save_all()
+
+    async def _async_on_shutdown(self, _event: Event) -> None:
+        """Home Assistant faehrt herunter (Eintraege werden dabei nicht entladen)."""
+        self._unsub_stop = None
+        await self._async_save_all()
+
+    async def _async_save_all(self) -> None:
         await self._store.async_save(self._data_to_store())
         await self._async_save_archive(force=True)
 
@@ -577,7 +591,7 @@ class HeatingController:
     async def async_start_calibration(
         self, rooms: list[str], target: float | None, others: float | None, hours: float | None
     ) -> None:
-        """Kalibrierlauf anfordern; er beginnt, sobald seit 90 Minuten kein Raum heizt."""
+        """Kalibrierlauf anfordern; er beginnt nach der Ruhezeit (_calibration_rest)."""
         data = self.runtime.coordinator.data
         known = data.rooms if data else []
         unknown = [room for room in rooms if room not in known]
@@ -689,12 +703,38 @@ class HeatingController:
             )
         return "\n".join(lines)
 
+    def _calibration_rest(self) -> timedelta:
+        """Noetige Ruhe vor einem Lauf: kurz, wenn der Speicherfuehler einen vollen Puffer zeigt.
+
+        Ganz ohne Ruhe geht es nicht: die Heizkoerper geben nach dem Schliessen
+        noch etwa eine halbe Stunde Waerme ab.
+        """
+        level = tank_level(self._tank())
+        return CALIBRATION_REST_FULL if level is not None and level >= 1.0 else CALIBRATION_REST
+
+    def _calibration_waiting(self) -> dict[str, Any]:
+        """Worauf ein angeforderter Lauf wartet und wann er voraussichtlich beginnt."""
+        rest = self._calibration_rest()
+        minutes = round(rest.total_seconds() / 60)
+        since = self.learner.quiet_since()
+        tank = self._tank()
+        if since is None:
+            why = f"ein Raum heizt noch auf; danach {minutes} min Ruhe"
+        elif rest == CALIBRATION_REST_FULL:
+            why = f"{minutes} min ohne Aufheizen (Puffer voll, {tank:.0f} °C)"
+        elif tank is None:
+            why = f"{minutes} min ohne Aufheizen (keine Messwerte vom Puffer)"
+        else:
+            why = f"{minutes} min ohne Aufheizen oder vollen Puffer (jetzt {tank:.0f} °C)"
+        start = None if since is None else max(since + rest, dt_util.utcnow())
+        return {"wartet_auf": why, "start_voraussichtlich": _local(start) if start else None}
+
     def _calibration_step(self, now: datetime, infos: dict[str, dict[str, Any]]) -> None:
         calibration = self.calibration
         if calibration is None:
             return
         if not calibration.running:
-            if self.learner.quiet_for(now) >= CALIBRATION_REST:
+            if self.learner.quiet_for(now) >= self._calibration_rest():
                 calibration.started = now
                 self._save()
                 _LOGGER.info("Kalibrierlauf gestartet")
@@ -2235,7 +2275,9 @@ class HeatingController:
             "puffer_gemessen": self.learner.plant.e_w >= 1.0,
             "auswertungen": self.learner.plant.episodes,
             "letzte_auswertung": self.learner.plant.last_fit,
-            "kalibrierung": None if self.calibration is None else self.calibration.describe(),
+            "kalibrierung": None
+            if self.calibration is None
+            else self.calibration.describe() | ({} if self.calibration.running else self._calibration_waiting()),
             "fit": self._fit_summary(),
             "rows_pending": self.learner.rows_pending,
             "historie_gelernt": self._bootstrapped,
