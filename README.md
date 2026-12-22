@@ -94,13 +94,15 @@ Nextcloud direkt ab.
     beim Heizen in etwa einer Stunde von 57 auf 25 °C, danach werden die Räume
     trotz offener Ventile kaum wärmer. Das Modell rechnet jetzt mit diesem
     Wert und lernt je Raum, wie viel Wärme bei leerem Puffer noch ankommt.
-  - **Geprüft an den Messdaten vom 12. bis 22.12.2026:** Fehler 2 h voraus im
-    Mittel der Räume beim Heizen 1,50 → 0,81 K, ohne Heizen 0,45 → 0,33 K
-    (gleiche Daten wie die Anpassung). An Tagen, die nicht in die Anpassung
-    eingingen: ohne Heizen 0,48 → 0,37 K, Saal beim Heizen 1,20 → 0,68 K. Die
-    kleinen Räume haben erst 2–3 Heizvorgänge, dort ist der Vergleich beim
-    Heizen nicht belastbar (Küche: schlechter, 1,63 → 2,86 K). Grenzen für
-    „kalibriert“ unverändert.
+  - **Geprüft an den Messdaten der Gemeinde (Stand 22.12.2026):** In der
+    laufenden Anlage sank der Fehler 2 h voraus im Mittel von fünf Räumen ohne
+    Heizen von 0,48 auf 0,40 K und beim Heizen von 0,75 auf 0,72 K (Küche
+    0,72 → 0,52, Vorraum Küche 2 0,96 → 0,85, Saal 0,46 → 0,51, Nebenraum
+    (klein) 0,83 → 0,93). In einem vereinfachten Vergleich an Tagen, die nicht
+    in die Anpassung eingingen: ohne Heizen 0,48 → 0,37 K, Saal beim Heizen
+    1,20 → 0,68 K, Küche beim Heizen schlechter (1,63 → 2,86 K). Die kleinen
+    Räume haben erst 2–3 Heizvorgänge, ihre Werte beim Heizen sind noch nicht
+    belastbar. Grenzen für „kalibriert“ unverändert.
   - **Ausfallsicherer:** Kein Aufruf kann den Rechentakt mehr anhalten
     (30 s Zeitlimit), ein Fehler in einem Raum hält die anderen nicht auf, eine
     fehlgeschlagene Rückgabe an das Homematic-Profil wird wiederholt, eine
