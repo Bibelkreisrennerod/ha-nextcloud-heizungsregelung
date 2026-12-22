@@ -1,7 +1,7 @@
 """Archiv aller Messpunkte (reine Logik, ohne Home Assistant).
 
 Der Recorder von Home Assistant haelt meist nur 10 Tage. Die Messpunkte der
-Steuerung (alle 5 min: Aussentemperatur, Vorlauf, Kesselleistung, je Raum
+Steuerung (alle 5 min: Aussentemperatur, Vorlauf, Kesselleistung, Speicherfuehler, je Raum
 Temperatur, Ventilstellung, Sollwert und Thermostat-Offset) werden deshalb
 selbst aufbewahrt, bis zu ARCHIVE_DAYS Tage. Die gemeinsame Anpassung nimmt
 daraus ihr Fenster (Einstellung "Anpassungsfenster"), der Fenstervergleich
@@ -25,11 +25,12 @@ import threading
 from typing import Any
 
 ARCHIVE_DAYS = 365
-MAGIC = b"NRA1"
+MAGIC = b"NRA2"
+MAGIC_OLD = b"NRA1"  # bis 0.8, ohne Speicherfuehler ("w")
 SLOT = 300  # s: ein Messpunkt je 5-Minuten-Raster (Dubletten aus Historie und Live-Betrieb)
 MISSING = -32768
 # Aufloesung je Feld (Wert = Zahl / Faktor) und Rundung beim Lesen
-PLANT_FIELDS = (("o", 10, 1), ("f", 10, 1), ("p", 1000, 3))
+PLANT_FIELDS = (("o", 10, 1), ("f", 10, 1), ("p", 1000, 3), ("w", 10, 1))
 ROOM_FIELDS = ((100, 2), (1000, 3), (10, 1), (100, 2))  # Temperatur, Ventil, Sollwert, Offset
 
 
@@ -44,7 +45,7 @@ def _decode(code: int, factor: int, digits: int) -> float | None:
 
 
 class RowArchive:
-    """Messpunkte im Format des Lerners: {"t", "o", "f", "p", "r": {Raum: [T, Ventil, Soll, Offset]}}."""
+    """Messpunkte im Format des Lerners: {"t", "o", "f", "p", "w", "r": {Raum: [T, Ventil, Soll, Offset]}}."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -120,15 +121,24 @@ class RowArchive:
 
     def merge(self, rows: list[dict[str, Any]]) -> int:
         """Messpunkte einfuegen, deren 5-Minuten-Raster noch fehlt (z. B. aus der
-        Recorder-Historie vor dem ersten eigenen Messpunkt); liefert die Anzahl."""
+        Recorder-Historie vor dem ersten eigenen Messpunkt); liefert die Anzahl.
+
+        In vorhandenen Messpunkten werden nur fehlende Anlagenwerte ergaenzt
+        (Speicherfuehler: bis 0.8 nicht im Archiv, aber im Recorder)."""
         with self._lock:
-            known = {int(t // SLOT) for t in self._t}
+            known = {int(t // SLOT): i for i, t in enumerate(self._t)}
             new = []
             for row in sorted(rows, key=lambda r: r["t"]):
                 slot = int(row["t"] // SLOT)
-                if slot not in known:
-                    known.add(slot)
+                index = known.get(slot)
+                if index is None:
+                    known[slot] = -1
                     new.append(row)
+                elif index >= 0:
+                    for key, factor, _ in PLANT_FIELDS:
+                        if self._plant[key][index] == MISSING and row.get(key) is not None:
+                            self._plant[key][index] = _encode(row[key], factor)
+                            self.changed = True
             if not new:
                 return 0
             combined = self._rows(0, len(self._t)) + new
@@ -201,7 +211,8 @@ class RowArchive:
     @classmethod
     def from_bytes(cls, blob: bytes) -> RowArchive:
         raw = gzip.decompress(blob)
-        if raw[:4] != MAGIC:
+        old = raw[:4] == MAGIC_OLD
+        if raw[:4] != MAGIC and not old:
             raise ValueError("Kein Messpunkt-Archiv")
         (length,) = struct.unpack("<I", raw[4:8])
         header = json.loads(raw[8 : 8 + length].decode("utf-8"))
@@ -220,7 +231,9 @@ class RowArchive:
 
         archive = cls()
         archive._t = take("d")
-        archive._plant = {key: take("h") for key, _, _ in PLANT_FIELDS}
+        archive._plant = {
+            key: array("h", [MISSING]) * n if old and key == "w" else take("h") for key, _, _ in PLANT_FIELDS
+        }
         archive._rooms = {name: [take("h") for _ in ROOM_FIELDS] for name in header["rooms"]}
         if position != len(raw):
             raise ValueError("Archiv beschaedigt (Laenge passt nicht)")

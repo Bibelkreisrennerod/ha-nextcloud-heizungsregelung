@@ -63,7 +63,7 @@ def physics():
 class Entry:
     entry_id="e1"; options={"flow_sensor":"sensor.flow"}
 class Coord:
-    last_update_success=True; last_exception=None; calendar_usable=True
+    last_update_success=True; last_exception=None; calendar_usable=True; failing_calendars=[]
     def __init__(s): s.data=None
 class Data:
     def __init__(s,events,rooms): s.events=events; s.rooms=rooms; s.fetched=stubs.NOW[0]

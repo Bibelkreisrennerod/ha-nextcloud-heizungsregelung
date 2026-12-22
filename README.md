@@ -10,7 +10,7 @@ Raum (`CUTYPE=ROOM`). Die eingebaute CalDAV-Integration von Home Assistant
 gibt diese Information nicht weiter, deshalb fragt diese Integration
 Nextcloud direkt ab.
 
-> Stand: Version 0.8.0. Modell, Lernen und Planung sind mit Simulationen
+> Stand: Version 0.9.0. Modell, Lernen und Planung sind mit Simulationen
 > getestet, der Betrieb mit echten Thermostaten steht noch aus.
 
 ## Was die Steuerung macht
@@ -77,6 +77,37 @@ Nextcloud direkt ab.
   Attribut an den Sensoren und bestimmt den Sicherheitszuschlag
   (95 % der Aufheizdauern). Die Rechnung läuft im Hintergrund und dauert
   für einen Tag unter einer Sekunde.
+- **Ab 0.9.0: Störungsmeldung, Luft und Wände, gemessener Puffer**
+  - **Sensor „Störung“** (Gerät Heizungssteuerung): an, sobald die Steuerung
+    nicht wie vorgesehen arbeiten kann. Gründe im Attribut `gruende`: Kalender
+    länger als 30 min nicht lesbar, Thermostat länger als 30 min nicht
+    erreichbar, Befehle kommen länger als 15 min nicht an, Thermostat
+    übernimmt den Sollwert nicht (45 min), Fehler in einem Raum oder im
+    Rechentakt (10 min). Bei ausgeschalteter Automatik zählt der Kalender
+    trotzdem, das Ausschalten selbst nicht. Beispiel für eine E-Mail: siehe
+    „E-Mail bei Störung“.
+  - **Zwei Wärmespeicher je Raum:** Die Luft wird schnell warm, Wände und
+    Möbel langsam. Bisher gab es nur eine Temperatur je Raum; das schnelle
+    Abkühlen nach dem Heizen passte dann nicht zum langsamen über Nacht. Neu
+    gelernt je Raum: Übergang Luft–Wände und Verhältnis der Speicher.
+  - **Gemessener Pufferstand:** Der Sensor „Warmwasser“ aus StokerCloud fällt
+    beim Heizen in etwa einer Stunde von 57 auf 25 °C, danach werden die Räume
+    trotz offener Ventile kaum wärmer. Das Modell rechnet jetzt mit diesem
+    Wert und lernt je Raum, wie viel Wärme bei leerem Puffer noch ankommt.
+  - **Geprüft an den Messdaten vom 12. bis 22.12.2026:** Fehler 2 h voraus im
+    Mittel der Räume beim Heizen 1,50 → 0,81 K, ohne Heizen 0,45 → 0,33 K
+    (gleiche Daten wie die Anpassung). An Tagen, die nicht in die Anpassung
+    eingingen: ohne Heizen 0,48 → 0,37 K, Saal beim Heizen 1,20 → 0,68 K. Die
+    kleinen Räume haben erst 2–3 Heizvorgänge, dort ist der Vergleich beim
+    Heizen nicht belastbar (Küche: schlechter, 1,63 → 2,86 K). Grenzen für
+    „kalibriert“ unverändert.
+  - **Ausfallsicherer:** Kein Aufruf kann den Rechentakt mehr anhalten
+    (30 s Zeitlimit), ein Fehler in einem Raum hält die anderen nicht auf, eine
+    fehlgeschlagene Rückgabe an das Homematic-Profil wird wiederholt, eine
+    veraltete Wetterprognose wird nicht fortgeschrieben, Schalter und
+    Zieltemperaturen haben einen eigenen Speicher (Home Assistant vergisst sie
+    sonst nach 7 Tagen ohne die Integration).
+  - Nach dem Update lernt die Steuerung einmal neu.
 - **Ab 0.8.0: Betrieb ohne Kalender, Fühlerwechsel**
   - **Ohne Nextcloud** startet die Integration trotzdem: mit dem letzten
     gespeicherten Stand der Termine, sonst mit den bekannten Räumen. Messen,
@@ -367,7 +398,7 @@ Je Raum ein Gerät:
 | Priorität | 1 = am wichtigsten; entscheidet, wenn die Zeit nicht für alle reicht |
 | Automatik | Aus: Thermostate dieses Raums werden nicht gesteuert (auch nicht vom Kalibrierlauf) |
 
-Dazu ein Gerät „Heizungssteuerung“ mit Status (Attribut `plan`),
+Dazu ein Gerät „Heizungssteuerung“ mit Status (Attribut `plan`), Störung,
 Pufferreserve, Pufferkapazität,
 Kalibrierung (letzte Auswertung als Attribut), Modellanpassung (mittlerer
 Vorhersagefehler, Unsicherheiten je Raum), Empfohlener Testlauf,
@@ -445,7 +476,23 @@ Termin) und „Geplanter Heizstart“ (Termin, für den geplant wird).
   läuft weiter. Nach 30 Minuten steht der Ausfall unter „Benachrichtigungen“. Ebenso
   gemeldet werden verspätet warme Räume und ein knappes Funkkontingent.
 
+## E-Mail bei Störung
+
+Die Integration schaltet nur den Sensor; die E-Mail schickt eine Automation.
+Voraussetzung ist die Integration „SMTP“ (Geräte & Dienste > Integration
+hinzufügen), die je Empfänger eine `notify`-Entität anlegt. Auslöser:
+
+- „Störung“ ist an,
+- „Störung“ ist länger als 15 Minuten nicht verfügbar (die Integration selbst
+  ist ausgefallen),
+- „Störung“ ist wieder aus (Entwarnung).
+
+Fällt Home Assistant selbst, sein Strom oder sein Internet aus, kommt keine
+E-Mail. Das kann nur eine Überwachung von außen melden.
+
 ## Entfernen
 
 Den Eintrag unter Geräte & Dienste löschen, danach die Integration im
-Marketplace entfernen. Es bleiben keine Dateien oder Einstellungen zurück.
+Marketplace entfernen. Zurück bleiben nur die Dateien
+`.storage/nextcloud_raumbelegung.<Eintrag>*` (Termine, Einstellungen, gelernte
+Werte, Messpunkte); sie können von Hand gelöscht werden.

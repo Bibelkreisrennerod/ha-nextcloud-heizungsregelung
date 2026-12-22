@@ -50,6 +50,8 @@ class AutomaticSwitch(Explained, SwitchEntity, RestoreEntity):
         # globale Automatik nach einem holprigen Neustart von selbst ein.
         if last is not None and last.state in (STATE_ON, STATE_OFF):
             self._attr_is_on = last.state == STATE_ON
+        elif (saved := self._entry.runtime_data.saved_value(self._room, "automatic")) is not None:
+            self._attr_is_on = bool(saved)
         self._publish()
 
     async def async_turn_on(self, **kwargs: Any) -> None:
@@ -74,4 +76,4 @@ class AutomaticSwitch(Explained, SwitchEntity, RestoreEntity):
             controller.request_update()
 
     def _publish(self) -> None:
-        self._entry.runtime_data.settings[(self._room, "automatic")] = 1.0 if self._attr_is_on else 0.0
+        self._entry.runtime_data.publish(self._room, "automatic", 1.0 if self._attr_is_on else 0.0)

@@ -60,6 +60,9 @@
           "on": "Ja",
           "off": "Nein"
         }
+      },
+      "global_problem": {
+        "name": "Störung"
       }
     },
     "number": {

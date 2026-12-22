@@ -78,6 +78,12 @@ EXPLANATIONS: dict[str, str] = {
         "Hauptschalter. Aus: Die Steuerung gibt alle Heizgruppen an ihr Homematic-Profil zurück, beobachtet "
         "nur und lernt weiter. An: Die Steuerung stellt die Sollwerte nach Kalender und Plan."
     ),
+    "global_problem": (
+        "An, wenn etwas die Steuerung länger davon abhält zu arbeiten: Kalender nicht lesbar (30 min), "
+        "Thermostat nicht erreichbar (30 min), Befehle klappen nicht (15 min) oder werden nicht übernommen (45 min), "
+        "Fehler oder Stillstand der Steuerung (10 min). „gruende“ nennt sie. Eine von Hand ausgeschaltete "
+        "Automatik ist keine Störung."
+    ),
     "setback": "Temperatur, auf die Räume außerhalb von Terminen abgesenkt werden.",
     "fit_window": (
         "Über wie viele Tage Messpunkte die gemeinsame Anpassung rechnet (gespeichert werden bis zu 365 Tage). "
@@ -90,8 +96,9 @@ EXPLANATIONS: dict[str, str] = {
         "(Automatik an) oder der Stand eines Kalibrierlaufs. Fehlt der Kalender, gilt das Homematic-Profil. Das Attribut plan zeigt den aktuellen Heizplan."
     ),
     "global_buffer_reserve": (
-        "Geschätzte nutzbare Wärme im Pufferspeicher in Prozent der Pufferkapazität. Ohne Puffersensoren "
-        "aus Ventilstellungen und Kesselleistung fortgeschrieben."
+        "Geschätzte nutzbare Wärme im Pufferspeicher in Prozent der Pufferkapazität. Aus "
+        "Ventilstellungen und Kesselleistung fortgeschrieben und am Fühler im Speicher (Warmwasser) berichtigt: "
+        "ist er kalt, ist der Puffer leer."
     ),
     "global_buffer_capacity": (
         "Wie lange der Puffer zusammen mit dem Kessel mehr Leistung liefern kann, als der Kessel allein schafft, "
@@ -110,7 +117,8 @@ EXPLANATIONS: dict[str, str] = {
         "die Sättigung der Ventilkennlinie (ventil_saettigung: Öffnung, bei der 63 % der vollen Wärme "
         "ankommen; klein heißt, schon ein wenig geöffnetes Ventil heizt fast voll), gamma (Krümmung "
         "der Kennlinie, 1 = keine) und den "
-        "Wärmeaustausch mit den Nachbarräumen; „tueren“: wie "
+        "Wärmeaustausch mit den Nachbarräumen und den Wänden (uebergang_waende_pro_h); "
+        "waerme_bei_leerem_puffer: welcher Anteil der Wärme noch ankommt, wenn der Speicherfühler kalt ist; „tueren“: wie "
         "oft die Türen einer Raumgruppe laut Schätzung offen waren; „grenzen“: Werte am Rand des "
         "Rechenbereichs (dann passt das Modell für diesen Raum nicht). „fuehlerwechsel“ je Raum: seit wann ein "
         "anderer Fühler misst und wie die älteren Messwerte zählen (nur Ruhephasen oder umgerechnet)."
@@ -123,7 +131,7 @@ EXPLANATIONS: dict[str, str] = {
     ),
     "global_boiler_state": "Betriebszustand des Kessels: Störung (Alarm gemeldet), aus, heizt (Leistung über 0) oder in Bereitschaft (läuft, Leistung 0). Attribut „code“ ist die Nummer von StokerCloud (z. B. state_7), deren Bedeutung NBE nicht veröffentlicht.",
     "global_boiler_flow": "Kesseltemperatur laut StokerCloud (Wasser im Kessel). Das ist nicht der Vorlauf an den Heizkörpern: dazwischen liegen Puffer und Mischer.",
-    "global_boiler_dhw": "Ist-Temperatur des Warmwassers laut StokerCloud.",
+    "global_boiler_dhw": "Ist-Temperatur des Warmwasserfühlers laut StokerCloud. Er sitzt im Speicher und zeigt, ob der Puffer noch Wärme für die Heizkörper hat (ab 55 °C voll, bei 28 °C leer).",
     "global_boiler_power": "Aktuelle Kesselleistung in Prozent der Nennleistung. StokerCloud meldet kW, umgerechnet mit der Nennleistung des Kessels.",
     "global_boiler_updated": "Zeitpunkt der letzten Meldung des Kessels an StokerCloud.",
 }

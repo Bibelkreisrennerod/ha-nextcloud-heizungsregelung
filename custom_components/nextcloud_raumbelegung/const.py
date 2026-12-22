@@ -69,3 +69,10 @@ CALIBRATION_WAIT = timedelta(hours=4)  # so lange auf Ruhe warten, dann abbreche
 CALIBRATION_HOURS = 6.0  # hoechstens so lange heizen
 CALIBRATION_OTHERS_DROP = 4.0  # nicht beteiligte Raeume: Absenkung minus so viel
 SOURCE_ALERT_AFTER = timedelta(minutes=30)
+
+# Stoerung: so lange muss ein Zustand anhalten, bis er gemeldet wird
+CALL_TIMEOUT = 30  # s: haengender Aufruf (z. B. Homematic-Cloud) darf den Takt nicht anhalten
+TICK_ALERT_AFTER = timedelta(minutes=10)
+THERMOSTAT_ALERT_AFTER = timedelta(minutes=30)
+SEND_ALERT_AFTER = timedelta(minutes=15)
+MISMATCH_ALERT_AFTER = timedelta(minutes=45)

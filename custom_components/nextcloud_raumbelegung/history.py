@@ -90,6 +90,7 @@ def replay(
     plant_base: PlantParams,
     boiler: Series | None = None,
     calibration: list[tuple[datetime, datetime]] | None = None,
+    tank: Series | None = None,
 ) -> ReplayResult:
     """Historie im 5-Minuten-Raster an den Lerner geben.
 
@@ -98,6 +99,8 @@ def replay(
 
     boiler: Kesselleistung in Prozent der Nennleistung (StokerCloud), geht wie
     im Live-Betrieb in Pufferstand und Messpunkte ein.
+
+    tank: Speicherfuehler in Grad (StokerCloud "Warmwasser").
 
     calibration: Zeitraeume der Kalibrierlaeufe (Start, Ende); Heizphasen, die
     darin beginnen, werden wie im Live-Betrieb als Kalibrierlauf gewertet.
@@ -116,6 +119,7 @@ def replay(
     flow_cursor = _Cursor(flow)
     # Der Recorder speichert nur Aenderungen; Luecken (unbekannt) stehen als NaN darin
     boiler_cursor = _Cursor(boiler or [])
+    tank_cursor = _Cursor(tank or [])
     plant = learner.plant_params(plant_base)
     gauge = PlantState(plant.e_buf)
     hours = SAMPLE.total_seconds() / 3600
@@ -168,6 +172,7 @@ def replay(
                 flow_cursor.at(moment),
                 share,
                 fraction_on,
+                None if (level := tank_cursor.at(moment)) is None or math.isnan(level) else level,
             )
             result.samples += 1
             plant = learner.plant_params(plant_base)

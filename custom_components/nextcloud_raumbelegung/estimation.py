@@ -10,6 +10,12 @@ besten nachrechnet:
   in Raumgruppen dazu der Waermeaustausch k mit den Nachbarn; fuer die
   Anlage die Pufferreserve. Die Kesselleistung aus StokerCloud geht als
   gemessene Energiezufuhr in den Puffer ein.
+- Waende (ab 0.9): c und r je Raum. Die Wandtemperatur ist nicht messbar; sie
+  wird ueber alle Messpunkte aus der gemessenen Raumtemperatur fortgeschrieben.
+- Versorgung (ab 0.9): Kennt ein Messpunkt den Speicherfuehler (oder einen
+  Vorlauf), rechnen die Raeume mit diesem gemessenen Mangel und lernen m (Waerme
+  bei leerem Puffer). Leistungsbedarf und Pufferreserve werden daran angepasst,
+  dass das Kesselmodell denselben Mangel ergibt. Ohne Messung gilt das Kesselmodell.
 - Tueren zwischen Nachbarraeumen sind mal offen, mal zu. Ihr Zustand wird je
   Gruppe und halbe Stunde geschaetzt (Viterbi: der Zustand, mit dem die
   Raeume der Gruppe am besten nachgerechnet werden, Wechsel kosten etwas,
@@ -57,7 +63,19 @@ from dataclasses import dataclass, field, replace
 import math
 from typing import Any
 
-from .physics import Delay, PlantParams, PlantState, RoomParams, hold_opening, plant_step, valve
+from .physics import (
+    Delay,
+    PlantParams,
+    PlantState,
+    RoomParams,
+    hold_opening,
+    plant_step,
+    shortage,
+    supplied,
+    tank_level,
+    valve,
+    wall_step,
+)
 
 STEP_H = 5 / 60  # Abstand der Messpunkte (h)
 HORIZONS = (6, 12, 24)  # Messpunkte voraus: 30, 60, 120 min
@@ -68,11 +86,10 @@ START_EVERY = 6  # alle 30 min ein Vorhersagestart
 # sind seltener und fuer die Planung wichtiger, sie werden zuletzt ausgeduennt.
 MAX_HEAT_STARTS = 250
 MAX_IDLE_STARTS = 250
-WARMUP = 18  # Messpunkte Vorgeschichte (90 min) fuer Totzeit und Traegheit
 SIGMA_ASSUMED = 0.2  # K, Massstab der Residuen waehrend der Anpassung
 SIGMA_MIN = 0.15  # K, so genau kann ein Modell die Raumtemperatur hoechstens treffen
 CORRELATION = 6.0  # ueberlappende Vorhersagen sind nicht unabhaengig: Information so viel kleiner
-FLOW_SIGMA = 0.1  # Unsicherheit des aus dem Vorlauf gemessenen Versorgungsanteils
+LACK_SIGMA = 0.3  # so genau trifft das Kesselmodell den gemessenen Mangel an Versorgung
 MAX_ITER = 15
 HEATING_SHARE = 0.3  # Ventil ab diesem Anteil der Hoechstoeffnung: Vorhersage "mit Heizen"
 CHECK_HORIZON = 24  # Messpunkte (2 h): Horizont fuer "kalibriert"
@@ -93,7 +110,7 @@ DAY_FORGET = 0.944  # Vorwissen behaelt je Tag so viel Gewicht (wie DECAY je 5 m
 # (Vorraum Kueche 2 mit 231 % der Kesselleistung). Messungen vom 22.11. bis
 # 3.12.2026: feste Aufteilung nach Heizkoerpern erklaert die Verlaeufe so gut
 # wie freie Werte.
-PRIOR_SIGMA = {"a": 0.7, "b": 0.7, "d": 0.15, "tau": 0.7, "w": 0.3, "e_buf": 0.7, "sat": 1.5, "gamma": 0.3, "k": 0.25, "excess": 4.0}
+PRIOR_SIGMA = {"a": 0.7, "b": 0.7, "d": 0.15, "tau": 0.7, "w": 0.3, "e_buf": 0.7, "sat": 1.5, "gamma": 0.3, "k": 0.25, "excess": 4.0, "c": 0.8, "r": 0.8, "m": 0.4}
 # Ventilkennlinie (physics.RoomParams.heat): Saettigung sat (Logarithmus, breit)
 # und gamma. Recorder 2.-12.12.2026: Saal, Kueche, Sonntagsschulraum und Vorraum
 # saettigen schon bei wenigen Prozent (sat 0,01-0,05), die Nebenraeume heizen
@@ -103,10 +120,15 @@ PRIOR_SIGMA = {"a": 0.7, "b": 0.7, "d": 0.15, "tau": 0.7, "w": 0.3, "e_buf": 0.7
 PRIOR_SAT = 0.3
 PRIOR_GAMMA = 1.0
 PRIOR_K = 0.05  # 1/h, bewusst klein: ohne Messungen kaum Austausch (Saal -> Kueche am 19.11.2026 etwa 0,46)
-LOG_KEYS = {"a", "b", "tau", "w", "e_buf", "sat"}
-ROOM_KEYS = ("a", "b", "d", "tau", "w", "sat", "gamma")  # dazu "k" fuer Raeume mit Nachbarn
-LOCAL_KEYS = ("a", "b", "d", "tau", "k", "excess")  # wirken nur auf den eigenen Raum
-DURATION_KEYS = ("a", "b", "d", "tau", "sat", "gamma")  # bestimmen die Aufheizdauer allein
+# Waende und Versorgung bei leerem Puffer (Messungen 12.-22.12.2026: c 0,1-0,4,
+# r um 0,15, m je nach Raum 0 bis 0,6)
+PRIOR_C = 0.7
+PRIOR_R = 0.15
+PRIOR_M = 0.5
+LOG_KEYS = {"a", "b", "tau", "w", "e_buf", "sat", "c", "r"}
+ROOM_KEYS = ("a", "b", "d", "tau", "w", "sat", "gamma", "c", "r", "m")  # dazu "k" fuer Raeume mit Nachbarn
+LOCAL_KEYS = ("a", "b", "d", "tau", "k", "excess", "c", "r")  # wirken nur auf den eigenen Raum
+DURATION_KEYS = ("a", "b", "d", "tau", "sat", "gamma", "c", "r")  # bestimmen die Aufheizdauer allein
 BOUNDS = {
     # nur Schutz vor Rechenfehlern, keine Plausibilitaet: die Werte duerfen
     # beschreiben, was die Thermostate messen (Fuehler am Heizkoerper)
@@ -119,9 +141,12 @@ BOUNDS = {
     "gamma": (0.3, 2.0),
     "k": (0.0, 2.0),
     "excess": (0.0, 15.0),  # K
+    "c": (math.log(0.02), math.log(3.0)),
+    "r": (math.log(0.005), math.log(2.0)),
+    "m": (0.0, 1.0),
     "e_buf": (math.log(0.05), math.log(5.0)),
 }
-STEPS = {"a": 0.02, "b": 0.02, "d": 0.03, "tau": 0.05, "w": 0.03, "sat": 0.05, "gamma": 0.03, "k": 0.03, "excess": 0.1, "e_buf": 0.03}
+STEPS = {"a": 0.02, "b": 0.02, "d": 0.03, "tau": 0.05, "w": 0.03, "sat": 0.05, "gamma": 0.03, "k": 0.03, "excess": 0.1, "c": 0.05, "r": 0.05, "m": 0.03, "e_buf": 0.03}
 # Tuerzustand
 DOOR_ROUNDS = 2
 DOOR_SWITCH = 4.0  # Kosten eines Wechsels (in quadrierten, normierten Residuen)
@@ -135,6 +160,7 @@ class FitInput:
     """Alles, was eine Anpassung braucht (Momentaufnahme, unabhaengig vom Learner)."""
 
     # {"t": Sekunden, "o": aussen, "f": Vorlauf, "p": Kesselleistung (Anteil der Nennleistung),
+    #  "w": Speicherfuehler (Grad),
     #  "r": {Raum: [T, Ventil, Soll, Offset]}}  (Offset fehlt in aelteren Messpunkten)
     rows: list[dict[str, Any]]
     prior_mean: dict[Name, float]  # natuerliche Einheiten
@@ -318,14 +344,18 @@ class _Model:
                 means.append(sum(values) / len(values) if values else None)
             self.neighbors[room] = means
         self.doors: dict[str, list[int]] = {g: [1] * n for g in set(self.group.values())}
-        self.measured_share = None
+        # Gemessener Mangel an Versorgung (0 = voll versorgt, 1 = Puffer leer): aus dem
+        # Speicherfuehler, sonst aus einem Vorlauf-Sensor; None = nicht gemessen
+        span = None
         if data.flow_full is not None and data.flow_full - data.flow_room >= data.flow_min_span:
-            values = [r.get("f") for r in self.rows]
-            if sum(1 for v in values if v is not None) >= n / 2:
-                span = data.flow_full - data.flow_room
-                self.measured_share = [
-                    None if v is None else min(max((v - data.flow_room) / span, 0.0), 1.0) for v in values
-                ]
+            span = data.flow_full - data.flow_room
+        self.measured_lack: list[float | None] = []
+        for row in self.rows:
+            level = tank_level(row.get("w"))
+            flow = row.get("f")
+            if level is None and span is not None and flow is not None:
+                level = min(max((flow - data.flow_room) / span, 0.0), 1.0)
+            self.measured_lack.append(None if level is None else 1.0 - level)
 
     def _fill(self, values: list) -> list:
         """Luecken mit dem letzten bekannten Wert fuellen, nicht ueber Abschnittsgrenzen."""
@@ -354,25 +384,81 @@ class _Model:
                 gamma=values.get((room, "gamma"), 1.0),
                 k=values.get((room, "k"), 0.0),
                 excess=values.get((room, "excess"), 0.0),
+                c=values.get((room, "c"), 0.0),
+                r=values.get((room, "r"), PRIOR_R),
+                m=values.get((room, "m"), 0.0),
             )
         return rooms, values[(None, "e_buf")]
 
-    def shares(self, rooms: dict[str, RoomParams], e_buf: float) -> list[float]:
+    def heats(self, room: str, params: RoomParams) -> list[float]:
+        """Waermeanteil laut Ventilkennlinie je Messpunkt (ohne Versorgungsmangel)."""
+        cache: dict[float, float] = {}  # Ventilstellungen wiederholen sich oft
+        result = []
+        for u in self.series[room][1]:
+            u = u or 0.0
+            value = cache.get(u)
+            if value is None:
+                value = cache[u] = params.heat(u)
+            result.append(value)
+        return result
+
+    def lacks(
+        self, rooms: dict[str, RoomParams], e_buf: float, heats: dict[str, list[float]]
+    ) -> tuple[list[float], list[float]]:
+        """(Mangel fuer die Raeume, Mangel laut Kesselmodell) je Messpunkt.
+
+        Fuer die Raeume gilt der gemessene Mangel, wo es ihn gibt."""
         plant = PlantParams(e_buf=e_buf, t_start=self.data.t_start)
         state = PlantState(e_buf)
-        result = []
-        for i, row in enumerate(self.rows):
+        loads = [(params.w, params.m, heats[room]) for room, params in rooms.items()]
+        modelled = []
+        for i in range(len(self.rows)):
             if i in self.breaks:
                 state = PlantState(e_buf)
             demand = 0.0
-            for room, params in rooms.items():
-                demand += params.demand(self.series[room][1][i] or 0.0)
+            for w, _m, heat in loads:
+                demand += w * heat[i]
             _, share = plant_step(demand, plant, state, STEP_H, self.boiler[i])
-            result.append(share)
-        return result
+            modelled.append(0.0 if share >= 1.0 else shortage([(w * h[i], m) for w, m, h in loads], share))
+        used = [x if m is None else m for x, m in zip(modelled, self.measured_lack)]
+        return used, modelled
+
+    def _course(self, room: str, params: RoomParams, heat: list[float], lack: list[float]) -> tuple[list[float], list[float]]:
+        """(Waermeabgabe des Heizkoerpers, Temperatur der Waende) je Messpunkt."""
+        temps = self.series[room][0]
+        split = self.split.get(room, 0)
+        less = 1.0 - params.m
+        follow = 1.0 - math.exp(-params.c * params.r * STEP_H)
+        output, walls = [], []
+        delay = None
+        wall = None
+        for i, temp in enumerate(temps):
+            value = heat[i] * (1.0 - less * lack[i])
+            if delay is None or i in self.breaks:
+                delay = Delay(params.d, STEP_H, value, params.tau)
+                if wall is not None and temp is not None:
+                    gap = (self.rows[i]["t"] - self.rows[i - 1]["t"]) / 3600
+                    wall = wall_step(wall, temp, params, gap)
+            walls.append(wall)  # Stand zu Beginn dieses Schritts
+            current = delay.push(value)
+            output.append(current)
+            if temp is not None:
+                if i < split:
+                    temp -= params.excess * current
+                if wall is None:
+                    wall = walls[-1] = temp
+                else:
+                    wall += (temp - wall) * follow
+        return output, walls
 
     def room_residuals(
-        self, room: str, params: RoomParams, shares: list[float], with_start: bool = False, detail: bool = False
+        self,
+        room: str,
+        params: RoomParams,
+        lack: list[float],
+        with_start: bool = False,
+        detail: bool = False,
+        heat: list[float] | None = None,
     ) -> list:
         """Normierte Vorhersagefehler; with_start: Paare (Startindex, Fehler);
         detail: (Startindex, Messpunkte voraus, Fehler in K, geheizt)."""
@@ -384,19 +470,15 @@ class _Model:
         doors = self.doors.get(self.group.get(room, ""), None)
         heat_from = HEATING_SHARE * self.data.tops.get(room, 1.0)
         split = self.split.get(room, 0)
+        # Waermeabgabe und Wandtemperatur haengen nicht vom Vorhersagestart ab: einmal rechnen
+        output, walls = self._course(room, params, heat or self.heats(room, params), lack)
+        a, b, c, exchange_rate = params.a, params.b, params.c, params.k
+        follow = c * params.r * STEP_H
         for s in self.starts(room):
-            temp = temps[s]
             excess = params.excess if s < split else 0.0
-            # Totzeit und Traegheit mit der Vorgeschichte fuellen (bis WARMUP
-            # Messpunkte zurueck), sonst saehe ein gerade geoeffnetes Ventil so
-            # aus, als liefe die Waerme schon lange
-            first = s
-            while first > 0 and s - first < WARMUP and (first not in self.breaks) and valves[first - 1] is not None:
-                first -= 1
-            delay = Delay(params.d, STEP_H, params.heat(valves[first]) * shares[first], params.tau)
-            for i in range(first, s):
-                delay.push(params.heat(valves[i]) * shares[i])
-            temp -= excess * delay.state  # Raum = Anzeige des alten Fuehlers minus Heizkoerperwaerme
+            # Raum = Anzeige des alten Fuehlers minus Heizkoerperwaerme
+            temp = temps[s] - excess * output[max(s - 1, 0)]
+            wall = walls[s] if walls[s] is not None else temp
             heated = False
             for k in range(1, last + 1):
                 i = s + k - 1
@@ -406,12 +488,13 @@ class _Model:
                 if u is None or o is None:
                     break
                 heated = heated or u >= heat_from
-                exchange = 0.0
+                change = b * output[i] - a * (temp - o) + c * (wall - temp)
                 if neighbors is not None and neighbors[i] is not None and doors is not None:
-                    exchange = params.k * doors[i] * (neighbors[i] - temp)
-                temp += (params.b * delay.push(params.heat(u) * shares[i]) - params.a * (temp - o) + exchange) * STEP_H
+                    change += exchange_rate * doors[i] * (neighbors[i] - temp)
+                wall += follow * (temp - wall)
+                temp += change * STEP_H
                 if k in HORIZONS and temps[i + 1] is not None:
-                    error = temp + excess * delay.state - temps[i + 1]
+                    error = temp + excess * output[i] - temps[i + 1]
                     if detail:
                         out.append((s, k, error, heated))
                         continue
@@ -454,54 +537,74 @@ class _Model:
         keep = limit / len(starts)
         return [s for s in starts if (int(self.rows[s]["t"]) // 300 * 2654435761) % 4294967296 < keep * 4294967296]
 
-    def flow_residuals(self, shares: list[float]) -> list[float]:
-        if self.measured_share is None:
-            return []
-        return [(s - m) / FLOW_SIGMA for s, m in zip(shares, self.measured_share) if m is not None]
+    def plant_residuals(self, modelled: list[float]) -> list[float]:
+        """Kesselmodell gegen gemessenen Mangel (alle 30 min)."""
+        measured = self.measured_lack
+        return [
+            (modelled[i] - measured[i]) / LACK_SIGMA
+            for i in range(0, len(modelled), START_EVERY)
+            if measured[i] is not None
+        ]
 
     def residuals(self, vector: list[float]) -> dict[str, list[float]]:
         rooms, e_buf = self.params(vector)
-        shares = self.shares(rooms, e_buf)
-        result = {room: self.room_residuals(room, rooms[room], shares) for room in self.rooms}
-        result["_flow"] = self.flow_residuals(shares)
+        heats = {room: self.heats(room, params) for room, params in rooms.items()}
+        lack, modelled = self.lacks(rooms, e_buf, heats)
+        result = {room: self.room_residuals(room, rooms[room], lack, heat=heats[room]) for room in self.rooms}
+        result["_plant"] = self.plant_residuals(modelled)
         return result
 
     def jacobian(self, vector: list[float], base: dict[str, list[float]]) -> list[dict[str, list[float]]]:
         """Spalten der Ableitungsmatrix, je Spalte nur die Gruppen, die sich aendern.
 
-        a, b, d, tau, k, excess eines Raums wirken nur auf diesen Raum; w, sat, gamma und die
-        Pufferreserve ueber den Versorgungsanteil auf alle.
+        LOCAL_KEYS wirken nur auf den eigenen Raum; sat, gamma und m dazu, w und
+        die Pufferreserve nur ueber den Mangel laut Kesselmodell: er zaehlt fuer
+        andere Raeume nur, wo kein Mangel gemessen ist.
         """
         rooms, e_buf = self.params(vector)
-        shares = self.shares(rooms, e_buf)
+        heats = {room: self.heats(room, params) for room, params in rooms.items()}
+        lack, _ = self.lacks(rooms, e_buf, heats)
         columns = []
         for index, (room, key) in enumerate(self.names):
             h = STEPS[key]
-            shifted = vector[:]
-            shifted[index] += h
+            value = _to_natural(key, vector[index] + h)
             if room is not None and key in LOCAL_KEYS:
-                params = replace(rooms[room], **{key: _to_natural(key, shifted[index])})
-                new = self.room_residuals(room, params, shares)
+                new = self.room_residuals(room, replace(rooms[room], **{key: value}), lack, heat=heats[room])
                 columns.append({room: [(x - y) / h for x, y in zip(new, base[room])]})
+                continue
+            changed_rooms, changed_heats, changed_buf = rooms, heats, e_buf
+            if room is None:
+                changed_buf = value
             else:
-                changed = self.residuals(shifted)
-                columns.append(
-                    {g: [(x - y) / h for x, y in zip(changed[g], base[g])] for g in base if base[g]}
-                )
+                changed_rooms = {**rooms, room: replace(rooms[room], **{key: value})}
+                if key in ("sat", "gamma"):
+                    changed_heats = {**heats, room: self.heats(room, changed_rooms[room])}
+            new_lack, modelled = self.lacks(changed_rooms, changed_buf, changed_heats)
+            affected = set(self.rooms) if new_lack != lack else set()
+            if room is not None and key != "w":
+                affected.add(room)
+            column = {}
+            for name in affected:
+                new = self.room_residuals(name, changed_rooms[name], new_lack, heat=changed_heats[name])
+                column[name] = [(x - y) / h for x, y in zip(new, base[name])]
+            if base["_plant"]:
+                column["_plant"] = [(x - y) / h for x, y in zip(self.plant_residuals(modelled), base["_plant"])]
+            columns.append(column)
         return columns
 
     def door_costs(self, vector: list[float], group: str) -> dict[int, dict[int, float]]:
         """Fehler je Vorhersagestart, wenn die Tueren der Gruppe zu (0) bzw. offen (1) waeren."""
         saved = self.doors[group]
         rooms, e_buf = self.params(vector)
-        shares = self.shares(rooms, e_buf)
+        heats = {room: self.heats(room, params) for room, params in rooms.items()}
+        lack, _ = self.lacks(rooms, e_buf, heats)
         members = [r for r in self.rooms if self.group.get(r) == group and r in self.neighbors]
         costs: dict[int, dict[int, float]] = {}
         for state in (0, 1):
             self.doors[group] = [state] * len(self.rows)
             per: dict[int, float] = {}
             for room in members:
-                for start, value in self.room_residuals(room, rooms[room], shares, with_start=True):
+                for start, value in self.room_residuals(room, rooms[room], lack, with_start=True, heat=heats[room]):
                     per[start] = per.get(start, 0.0) + value * value
             costs[state] = per
         self.doors[group] = saved
@@ -632,7 +735,10 @@ def fit(data: FitInput) -> FitResult | None:
             names.append((room, "excess"))
     names.append((None, "e_buf"))
     n = len(names)
-    defaults = {"sat": PRIOR_SAT, "gamma": PRIOR_GAMMA, "k": PRIOR_K, "excess": 0.0}
+    defaults = {
+        "sat": PRIOR_SAT, "gamma": PRIOR_GAMMA, "k": PRIOR_K, "excess": 0.0,
+        "c": PRIOR_C, "r": PRIOR_R, "m": PRIOR_M,
+    }
     prior = [
         _clamp(k, _to_internal(k, data.prior_mean.get((r, k), defaults.get(k, 1.0)))) for r, k in names
     ]
@@ -722,12 +828,12 @@ def fit(data: FitInput) -> FitResult | None:
 def _check(model: _Model, vector: list[float]) -> dict[str, dict[str, Any]]:
     """Mittlerer Fehler je Raum 2 h voraus, getrennt mit und ohne Heizen."""
     rooms, e_buf = model.params(vector)
-    shares = model.shares(rooms, e_buf)
+    lack, _ = model.lacks(rooms, e_buf, {room: model.heats(room, params) for room, params in rooms.items()})
     result = {}
     for room in model.rooms:
         heat, idle = [], []
         split = model.split.get(room, 0)
-        for s, k, error, heated in model.room_residuals(room, rooms[room], shares, detail=True):
+        for s, k, error, heated in model.room_residuals(room, rooms[room], lack, detail=True):
             # nach einem Fuehlerwechsel zaehlt nur, wie gut der neue Fuehler vorhergesagt wird
             if k == CHECK_HORIZON and s >= split:
                 (heat if heated else idle).append(abs(error))
@@ -755,6 +861,25 @@ def evaluate(data: FitInput, values: dict[Name, float], since: float) -> dict[st
     model = _Model(data, names, since=since, thin=False)
     vector = [_to_internal(k, values[(r, k)]) for r, k in names]
     return _check(model, vector)
+
+
+def wall_temps(
+    rows: list[dict[str, Any]], rooms: dict[str, RoomParams], changes: dict[str, float] | None = None
+) -> dict[str, float]:
+    """Temperatur der Waende je Raum am Ende der Messpunkte (Startwert der Planung)."""
+    known = [room for room in rooms if any(room in row["r"] for row in rows)]
+    if not known:
+        return {}
+    model = _Model(FitInput(rows, {}, None, 0.0, changes=changes or {}), [(room, "a") for room in known])
+    result = {}
+    for room in known:
+        params = rooms[room]
+        lack = [x or 0.0 for x in model.measured_lack]
+        _, walls = model._course(room, params, model.heats(room, params), lack)
+        temps = [t for t in model.series[room][0] if t is not None]
+        if walls[-1] is not None and temps:
+            result[room] = walls[-1]
+    return result
 
 
 def new_heat_starts(data: FitInput, room: str) -> list[int]:
@@ -831,6 +956,7 @@ def _simulate_run(
     """Testlauf im Modell (Tueren offen): Temperaturen alle 15 min, Dauer bis alle warm (h)."""
     state = PlantState(plant.e_buf)
     temps = {r: start for r in rooms}
+    walls = {r: start for r in rooms}
     delays = {r: Delay(p.d, STEP_H, 0.0, p.tau) for r, p in rooms.items()}
     groups = groups or {}
     out: dict[str, list[float]] = {r: [] for r in rooms}
@@ -843,16 +969,18 @@ def _simulate_run(
             others_in = [before[r] for r in rooms if r != room and groups.get(r) and groups.get(r) == groups.get(room)]
             exchange[room] = (
                 params.k * (sum(others_in) / len(others_in) - before[room]) if params.k > 0 and others_in else 0.0
-            )
+            ) + params.c * (walls[room] - before[room])
         valves = {}
         for room, params in rooms.items():
             setpoint = target if room in heated else others
             hold = hold_opening(params, temps[room], outside, exchange[room])
             valves[room] = valve(setpoint, temps[room], params.curve, hold)
-        demand = sum(rooms[r].demand(valves[r]) for r in rooms)
-        _, share = plant_step(demand, plant, state, STEP_H)
+        demands = [(rooms[r].demand(valves[r]), rooms[r].m) for r in rooms]
+        _, share = plant_step(sum(d for d, _ in demands), plant, state, STEP_H)
+        lack = shortage(demands, share)
         for room, params in rooms.items():
-            u = delays[room].push(params.heat(valves[room]) * share)
+            u = delays[room].push(params.heat(valves[room]) * supplied(params, lack))
+            walls[room] = wall_step(walls[room], before[room], params, STEP_H)
             temps[room] += (params.b * u - params.a * (before[room] - outside) + exchange[room]) * STEP_H
         if (k + 1) % 3 == 0:
             for room in rooms:
@@ -901,6 +1029,9 @@ def rank_experiments(
                 sat=values.get((r, "sat")),
                 gamma=values.get((r, "gamma"), 1.0),
                 k=values.get((r, "k"), 0.0),
+                c=values.get((r, "c"), 0.0),
+                r=values.get((r, "r"), PRIOR_R),
+                m=values.get((r, "m"), 0.0),
             )
             for r in room_names
         }

@@ -75,7 +75,8 @@ SAMPLE = timedelta(minutes=5)
 # 9: Vorwissen fuer b und w auf die saettigende Kennlinie umgerechnet.
 # 10: Kennlinie mit Saettigung und gamma (enthaelt die Potenz bis 0.7.2).
 # 11: Fuehlerwechsel (Messwerte davor getrennt ausgewertet).
-MODEL_VERSION = 11
+# 12: Waende als zweiter Speicher, gemessene Versorgung (Speicherfuehler), m je Raum.
+MODEL_VERSION = 12
 DECAY = 0.9998  # je Messpunkt, Halbwertszeit ~ 12 Tage
 COOL_WINDOW = 12  # Messpunkte (60 min)
 HEAT_WINDOW = 3  # Messpunkte (15 min)
@@ -124,6 +125,7 @@ FIT_WINDOW_DAYS = 30  # Fenster der gemeinsamen Anpassung (Einstellung "Anpassun
 COMPARE_WINDOWS = (7, 14, 30, 60, 90)  # Fenstervergleich: diese Laengen in Tagen
 COMPARE_TEST_DAYS = 3  # ... gepruefte an den letzten so vielen Tagen, die keines der Fenster enthaelt
 COMPARE_EVERY = timedelta(days=7)
+WALL_DAYS = 5  # so lange wirkt der Verlauf in den Waenden nach (Zeitkonstante bis etwa 2 Tage)
 COMPARE_MIN_DAYS = COMPARE_WINDOWS[0] + COMPARE_TEST_DAYS
 Z_95 = 1.65  # einseitiges 95-%-Quantil der Normalverteilung
 
@@ -244,6 +246,7 @@ class Learner:
             name: RoomStats.from_dict(value) for name, value in data.get("rooms", {}).items()
         }
         self.plant = PlantStats.from_dict(data.get("plant", {}))
+        self._walls: tuple[Any, dict[str, float]] = (None, {})  # (Stand, Wandtemperaturen)
         self._windows: dict[str, deque[RoomSample]] = {}
         self._offsets: dict[str, float] = {}  # zuletzt gesehener Offset je Raum
         self._outside: deque[tuple[datetime, float | None, float]] = deque(maxlen=COOL_WINDOW + 1)
@@ -331,7 +334,22 @@ class Learner:
             sat=values.get(f"{room}|sat"),
             gamma=values.get(f"{room}|gamma", 1.0),
             k=k,
+            c=values.get(f"{room}|c", 0.0),
+            r=values.get(f"{room}|r", estimation.PRIOR_R),
+            m=values.get(f"{room}|m", 0.0),
         )
+
+    def wall_temps(self) -> dict[str, float]:
+        """Geschaetzte Temperatur der Waende je Raum, jetzt (aus den letzten WALL_DAYS Tagen)."""
+        last = self.archive.last
+        if last is None:
+            return {}
+        key = (last, (self.fit_state or {}).get("time"))
+        if self._walls[0] != key:
+            rows = self.archive.rows(last - WALL_DAYS * 86400)
+            params = {room: p for room in self.rooms if (p := self._fitted(room)) is not None and p.c > 0}
+            self._walls = (key, estimation.wall_temps(rows, params, self.sensor_changes))
+        return self._walls[1]
 
     def _single_params(self, room: str, prior_minutes: float) -> RoomParams:
         """Werte aus den Einzelschaetzungen (Fenster je Groesse); Vorwissen der ersten Anpassung."""
@@ -523,8 +541,11 @@ class Learner:
         flow: float | None = None,
         share: float | None = None,
         boiler: float | None = None,
+        tank: float | None = None,
     ) -> None:
         """Einen 5-Minuten-Messpunkt verarbeiten.
+
+        tank: Temperatur am Speicherfuehler (StokerCloud "Warmwasser", Grad).
 
         boiler: gemessene Kesselleistung als Anteil der Nennleistung (StokerCloud).
 
@@ -570,7 +591,7 @@ class Learner:
             self._cooling(name, stats, window)
             self._deadtime(name, stats, window, params, outside)
             gains[name] = self._gain(window, params, self._open_since.get(name))
-        self._store_row(now, rooms, outside, flow, boiler)
+        self._store_row(now, rooms, outside, flow, boiler, tank)
         self._episode_step(
             now, rooms, gains, buffer_fraction, boiler_kw, plant, prior_minutes, calibration, flow, tops
         )
@@ -603,12 +624,14 @@ class Learner:
         outside: float | None,
         flow: float | None,
         boiler: float | None = None,
+        tank: float | None = None,
     ) -> None:
         row = {
             "t": now.timestamp(),
             "o": None if outside is None else round(outside, 1),
             "f": None if flow is None else round(flow, 1),
             "p": None if boiler is None else round(boiler, 3),
+            "w": None if tank is None else round(tank, 1),
             "r": {
                 name: [
                     round(s.temp, 2),
@@ -627,7 +650,7 @@ class Learner:
         """Unsicherheit der angepassten Werte eines Raums (log bzw. Stunden bei d)."""
         values = (self.fit_state or {}).get("sigma") or {}
         result = {
-            k: values[f"{room}|{k}"] for k in ("a", "b", "d", "tau", "w", "sat", "gamma", "k") if f"{room}|{k}" in values
+            k: values[f"{room}|{k}"] for k in ("a", "b", "d", "tau", "w", "sat", "gamma", "k", "c", "r", "m") if f"{room}|{k}" in values
         }
         return result or None
 
@@ -751,6 +774,9 @@ class Learner:
                 sat=result.values.get((room, "sat")),
                 gamma=result.values.get((room, "gamma"), 1.0),
                 k=result.values.get((room, "k"), 0.0),
+                c=result.values.get((room, "c"), 0.0),
+                r=result.values.get((room, "r"), estimation.PRIOR_R),
+                m=result.values.get((room, "m"), 0.0),
             )
 
         for room in curves:
@@ -823,7 +849,7 @@ class Learner:
         fits = [(w, self.prepare_fit(now, plant_base, prior_minutes, groups, days=w, until=test_start)) for w in windows]
         test = self.prepare_fit(
             now, plant_base, prior_minutes, groups,
-            days=COMPARE_TEST_DAYS + estimation.WARMUP / 288 + 0.5, until=last + 1,
+            days=COMPARE_TEST_DAYS + WALL_DAYS, until=last + 1,
         )
         return {"fits": fits, "test": test, "since": test_start}
 

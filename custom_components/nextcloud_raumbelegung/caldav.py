@@ -104,6 +104,17 @@ def _parse_time(params: dict[str, str], value: str) -> tuple[datetime, bool]:
     return parsed.replace(tzinfo=timezone.utc), False
 
 
+_DURATION = re.compile(r"P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?")
+
+
+def _parse_duration(value: str) -> timedelta | None:
+    match = _DURATION.fullmatch(value.strip().lstrip("+"))
+    if match is None or not any(match.groups()):
+        return None
+    weeks, days, hours, minutes, seconds = (int(x or 0) for x in match.groups())
+    return timedelta(weeks=weeks, days=days, hours=hours, minutes=minutes, seconds=seconds)
+
+
 def parse_events(xml_text: str, calendar_name: str = "") -> list[RoomEvent]:
     """Alle Termine aus einer CalDAV-Antwort lesen."""
     events: list[RoomEvent] = []
@@ -115,7 +126,7 @@ def parse_events(xml_text: str, calendar_name: str = "") -> list[RoomEvent]:
             block = block.split("END:VEVENT")[0]
             summary = location = ""
             categories: list[str] = []
-            start = end = None
+            start = end = duration = None
             all_day = cancelled = False
             rooms: list[str] = []
             depth = 0
@@ -142,6 +153,8 @@ def parse_events(xml_text: str, calendar_name: str = "") -> list[RoomEvent]:
                     start, all_day = _parse_time(params, value)
                 elif name == "DTEND":
                     end, _ = _parse_time(params, value)
+                elif name == "DURATION":
+                    duration = _parse_duration(value)
                 elif name == "STATUS" and value.strip().upper() == "CANCELLED":
                     cancelled = True
                 elif name == "ATTENDEE" and params.get("CUTYPE", "").upper() == "ROOM":
@@ -151,6 +164,8 @@ def parse_events(xml_text: str, calendar_name: str = "") -> list[RoomEvent]:
                             rooms.append(room)
             if cancelled or start is None:
                 continue
+            if end is None and duration is not None:
+                end = start + duration
             if end is None:
                 end = start + (timedelta(days=1) if all_day else timedelta(hours=1))
             events.append(
