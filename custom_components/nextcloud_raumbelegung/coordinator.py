@@ -60,6 +60,23 @@ class RuntimeData:
     # Einstellungen aus den Zahlen- und Schalter-Entitaeten:
     # (Raum oder None fuer global, Schluessel) -> Wert
     settings: dict[tuple[str | None, str], float] = field(default_factory=dict)
+    # Zuletzt eingestellte Werte aus eigener Datei. Home Assistant vergisst den letzten
+    # Zustand einer Entitaet nach 7 Tagen ohne sie (z. B. Integration nicht geladen);
+    # die Automatik waere danach stillschweigend aus.
+    saved: dict[str, float] = field(default_factory=dict)
+    store: Any = None
+
+    def publish(self, room: str | None, key: str, value: float) -> None:
+        """Einstellung uebernehmen und sichern."""
+        self.settings[(room, key)] = value
+        name = f"{room or ''}|{key}"
+        if self.saved.get(name) != value:
+            self.saved[name] = value
+            if self.store is not None:
+                self.store.async_delay_save(lambda: dict(self.saved), 5)
+
+    def saved_value(self, room: str | None, key: str) -> float | None:
+        return self.saved.get(f"{room or ''}|{key}")
     controller: Any = None  # HeatingController, gesetzt in __init__.py
 
 
@@ -81,6 +98,7 @@ class RoomCoordinator(DataUpdateCoordinator[RoomData]):
         # Letzter erfolgreicher Abruf je Kalender: faellt einer kurz aus,
         # gelten fuer ihn die zuletzt gelesenen Termine weiter.
         self._last: dict[str, list[RoomEvent]] = {}
+        self._last_at: dict[str, datetime] = {}
         self._failing: set[str] = set()
         # Letzter Stand auf der Platte: damit startet die Integration auch, wenn
         # Nextcloud nicht erreichbar ist (messen, lernen und anzeigen geht ohne Kalender)
@@ -93,6 +111,11 @@ class RoomCoordinator(DataUpdateCoordinator[RoomData]):
         """Sind die Termine frisch genug, um danach zu heizen?"""
         fetched = self.data.fetched if self.data is not None else None
         return fetched is not None and dt_util.utcnow() - fetched <= CALENDAR_VALID
+
+    @property
+    def failing_calendars(self) -> list[str]:
+        """Kalender, fuer die gerade ein aelterer Stand gilt."""
+        return [c.get("name") or c["url"] for c in self._calendars if c["url"] in self._failing]
 
     async def async_start(self) -> bool:
         """Erster Abruf. Ohne Nextcloud: letzter Stand, sonst nur die bekannten Raeume.
@@ -107,6 +130,7 @@ class RoomCoordinator(DataUpdateCoordinator[RoomData]):
         rooms += [room for room in self._registered_rooms() if room not in rooms]
         if not rooms:
             return False
+        self._known_rooms = list(rooms)  # sonst fielen sie beim naechsten Abruf weg
         self.data = RoomData(cached.events if cached else [], rooms, cached.fetched if cached else None)
         _LOGGER.warning(
             "Nextcloud nicht erreichbar, starte ohne Kalender (%s Raeume, Termine vom %s)",
@@ -149,6 +173,10 @@ class RoomCoordinator(DataUpdateCoordinator[RoomData]):
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("Termine nicht gespeichert: %s", err)
 
+    def _oldest(self, now: datetime) -> datetime:
+        """Stand des aeltesten Kalenders: faellt nur einer aus, darf das nicht unbemerkt bleiben."""
+        return min((self._last_at.get(c["url"], now) for c in self._calendars), default=now)
+
     async def _async_update_data(self) -> RoomData:
         now = dt_util.utcnow()
         start = now - timedelta(days=DAYS_BACK)
@@ -170,6 +198,7 @@ class RoomCoordinator(DataUpdateCoordinator[RoomData]):
                 fetched = self._last[url]
             else:
                 self._last[url] = fetched
+                self._last_at[url] = now
                 if url in self._failing:
                     self._failing.discard(url)
                     _LOGGER.info("Kalender %s wieder lesbar", name or url)
@@ -187,6 +216,6 @@ class RoomCoordinator(DataUpdateCoordinator[RoomData]):
                     self._known_rooms.append(room)
 
         events.sort(key=lambda event: event.start)
-        data = RoomData(events=events, rooms=list(self._known_rooms), fetched=now)
+        data = RoomData(events=events, rooms=list(self._known_rooms), fetched=self._oldest(now))
         await self._async_write_cache(data)
         return data

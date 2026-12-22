@@ -24,6 +24,10 @@ Ohne Nextcloud laeuft alles ausser der Steuerung weiter (messen, lernen,
 anzeigen, Kalibrierlauf). Gesteuert wird mit dem letzten Stand der Termine,
 solange er frisch genug ist (CALENDAR_VALID); danach oder ohne Stand gehen die
 Heizgruppen an ihr Homematic-Profil zurueck, bis der Kalender wieder da ist.
+
+Stoerungen (problems): Haelt etwas die Steuerung davon ab zu arbeiten (Kalender,
+Thermostate, nicht angenommene Befehle, Fehler oder Haenger im Takt), geht der
+Binaersensor "Stoerung" an. Daran haengt die Benachrichtigung per E-Mail.
 """
 
 from __future__ import annotations
@@ -57,6 +61,7 @@ from .const import (
     BOILER_INTERVAL,
     BOILER_NOMINAL_KW,
     CALIBRATION_HOURS,
+    CALL_TIMEOUT,
     CALIBRATION_OTHERS_DROP,
     CALIBRATION_REST,
     CALIBRATION_WAIT,
@@ -82,20 +87,24 @@ from .const import (
     MANUAL_HOLD_OUTSIDE_EVENT,
     MAX_COMMANDS_PER_HOUR,
     MIN_COMMAND_GAP,
+    MISMATCH_ALERT_AFTER,
     PLAN_CHECK_INTERVAL,
     PLAN_MAX_AGE,
     REACHED_TOLERANCE,
     ROOM_DEFAULTS,
     SAMPLE_INTERVAL,
+    SEND_ALERT_AFTER,
     SETPOINT_TOLERANCE,
     SOURCE_ALERT_AFTER,
+    THERMOSTAT_ALERT_AFTER,
+    TICK_ALERT_AFTER,
 )
 from .archive import RowArchive
 from .history import ReplayResult, RoomSeries, Series, replay
 from .ids import room_unique_id
 from .homematic import HMIP_DOMAIN, SOURCE_WALL, climate_offsets, climate_sources
 from .learning import COMPARE_MIN_DAYS, MODEL_VERSION, Learner, RoomSample, flow_share
-from .physics import PlantParams, PlantState, RoomParams, plant_step, solo_minutes, valve
+from .physics import PlantParams, PlantState, RoomParams, plant_step, solo_minutes, tank_level, valve
 from .planning import (
     PlanResult,
     RoomInput,
@@ -213,6 +222,8 @@ class RoomState:
     # Seit dem Start schon einen gueltigen Sollwert gelesen? Nach einem Neustart
     # kann Homematic IP noch einige Minuten "nicht verfuegbar" melden.
     seen: bool = False
+    send_error: str | None = None  # letzter Befehl fehlgeschlagen
+    release_at: datetime | None = None  # letzter Versuch der Rueckgabe ans Homematic-Profil
     cycle: Cycle | None = None
     status: dict[str, Any] = field(default_factory=dict)
 
@@ -337,6 +348,10 @@ class HeatingController:
         self._source_pending: dict[str, tuple[str, datetime, int]] = {}  # (Fuehler, zuerst gesehen, Takte)
         self._calendar_ok: bool | None = None  # letzter Takt: Termine frisch genug?
         self._handover: set[str] = set()  # Raeume, die noch ans Homematic-Profil zurueckgehen
+        self.problems: dict[str, str] = {}  # aktuelle Stoerungen (Schluessel -> Satz)
+        self.problem_since: datetime | None = None
+        self.checked = False  # schon einmal geprueft (vorher ist der Sensor unbekannt)
+        self._watching: dict[str, datetime] = {}  # Zustand seit wann (noch keine Stoerung)
         self._duty_entity: str | None = None
         self._duty_lookup_at: datetime | None = None
 
@@ -510,26 +525,43 @@ class HeatingController:
             await self._release(name, "Automatik aus")
         self._force_plan = True
 
-    async def _release(self, room: str, reason: str) -> None:
-        """Raum dem Homematic-Profil zurueckgeben."""
+    async def _call(self, domain: str, service: str, data: dict[str, Any], **kwargs: Any) -> Any:
+        """Dienst aufrufen, hoechstens CALL_TIMEOUT lang (sonst stuende die ganze Steuerung)."""
+        async with asyncio.timeout(CALL_TIMEOUT):
+            return await self.hass.services.async_call(domain, service, data, **kwargs)
+
+    async def _release(self, room: str, reason: str) -> bool:
+        """Raum dem Homematic-Profil zurueckgeben. False: hat nicht geklappt, wird wiederholt."""
         state = self.rooms.setdefault(room, RoomState())
+        state.release_at = dt_util.utcnow()
+        done = True
         if state.cycle is not None and not state.cycle.observed:
             self._close_cycle(dt_util.utcnow(), room, state, reason)
         climates, _ = self._climates(room)
         # Nur Gruppen im Modus Manuell umschalten: jeder Befehl kostet Funkkontingent.
-        manual = [c for c in climates if (current := self.hass.states.get(c)) is not None and current.state == "heat"]
+        states = {c: self.hass.states.get(c) for c in climates}
+        manual = [c for c, current in states.items() if current is not None and current.state == "heat"]
+        if any(s is None or s.state in (STATE_UNAVAILABLE, STATE_UNKNOWN) for s in states.values()):
+            done = False  # gerade nicht erreichbar, bliebe sonst fuer immer auf "Manuell"
         if manual:
             try:
-                await self.hass.services.async_call(
+                await self._call(
                     "climate", "set_hvac_mode", {"entity_id": manual, "hvac_mode": "auto"}, blocking=True
                 )
             except Exception as err:  # noqa: BLE001
-                _LOGGER.warning("%s: Rueckgabe an das Homematic-Profil fehlgeschlagen: %s", room, err)
+                _LOGGER.warning("%s: Rueckgabe an das Homematic-Profil fehlgeschlagen: %r", room, err)
+                done = False
         state.last_command = None
         state.before_command = None
         state.manual_until = None
         state.mode_command_at = None
         state.desired = None
+        state.send_error = None
+        if done:
+            self._handover.discard(room)
+        else:
+            self._handover.add(room)
+        return done
 
     @callback
     def request_update(self) -> None:
@@ -850,7 +882,7 @@ class HeatingController:
         if self.hass.states.get(weather) is None:
             return
         try:
-            response = await self.hass.services.async_call(
+            response = await self._call(
                 "weather",
                 "get_forecasts",
                 {"type": "hourly"},
@@ -884,6 +916,8 @@ class HeatingController:
                 value = fallback
             elif moment <= times[0]:
                 value = points[0][1]
+            elif moment > times[-1] + timedelta(hours=6):
+                value = fallback  # Prognose reicht nicht so weit (z. B. seit Tagen nicht abrufbar)
             elif moment >= times[-1]:
                 value = points[-1][1]
             else:
@@ -960,6 +994,11 @@ class HeatingController:
             return None
         return min(max(kw / self._boiler_nominal_kw(), 0.0), 1.5)
 
+    def _tank(self) -> float | None:
+        """Fuehler im Speicher (StokerCloud "Warmwasser"): zeigt, ob der Puffer noch Waerme hat."""
+        boiler = self._boiler_fresh()
+        return boiler.dhw if boiler is not None else None
+
     def _door_open(self, group: str | None) -> float:
         """Anteil der Zeit mit offenen Tueren in der Gruppe laut letzter Anpassung."""
         doors = (self.learner.fit_state or {}).get("doors") or {}
@@ -983,14 +1022,21 @@ class HeatingController:
 
     # ------------------------------------------------------------------ Takt
 
-    async def _async_tick(self, now: datetime) -> None:
-        if self._lock.locked():
-            return  # ein Takt laeuft noch
+    async def _async_tick(self, _now: datetime) -> None:
+        now = dt_util.utcnow()
+        if self._lock.locked():  # ein Takt laeuft noch
+            self._watch(now, "hang", "Die Steuerung hängt: ein Rechenschritt wird nicht fertig.", TICK_ALERT_AFTER)
+            self._publish_problems(now)
+            return
         try:
             async with self._lock:
-                await self._tick(dt_util.utcnow().replace(second=0, microsecond=0))
-        except Exception:  # noqa: BLE001
+                self._watch(now, "hang", None, TICK_ALERT_AFTER)
+                await self._tick(now.replace(second=0, microsecond=0))
+            self._watch(now, "tick", None, TICK_ALERT_AFTER)
+        except Exception as err:  # noqa: BLE001
             _LOGGER.exception("Fehler im Steuerungstakt")
+            self._watch(now, "tick", f"Fehler in der Steuerung: {err!r}", TICK_ALERT_AFTER)
+        self._publish_problems(now)
 
     async def _tick(self, now: datetime) -> None:
         data = self.runtime.coordinator.data
@@ -1067,23 +1113,91 @@ class HeatingController:
 
         # ---- 4: Sollwerte bestimmen und senden
         for room, info in infos.items():
-            state = self.rooms[room]
-            mode, desired = self._desired(now, room, state, info, setback)
-            info["mode"] = mode
-            state.desired, state.mode = desired, mode
-            if desired is not None and info["climates"]:
-                await self._ensure_manual(now, room, state, info)
-                await self._apply(now, room, state, info, desired, setback, duty)
-            if mode == "aus" and info["climates"]:
-                self._observe(now, room, state, info, setback, outside)
+            try:
+                await self._steer(now, room, info, setback, outside, duty)
+            except Exception as err:  # noqa: BLE001 - ein Raum darf die anderen nicht aufhalten
+                _LOGGER.exception("%s: Fehler in der Steuerung", room)
+                self._watch(now, f"room_{room}", f"{room}: Fehler in der Steuerung: {err!r}", TICK_ALERT_AFTER)
             else:
-                self._track_cycle(now, room, state, info, desired, outside)
-            state.status = self._room_status(room, state, info, desired)
-            if info["target_now"] is not None and info["temp"] is not None:
-                state.seen = True
+                self._watch(now, f"room_{room}", None, TICK_ALERT_AFTER)
 
         self._first_tick = False
         self.status = self._global_status(now, outside, flow, duty)
+        self._check_problems(now, infos)
+
+    async def _steer(
+        self, now: datetime, room: str, info: dict[str, Any], setback: float, outside: float | None, duty: float | None
+    ) -> None:
+        """Sollwert eines Raums bestimmen und senden, Verlauf protokollieren."""
+        state = self.rooms[room]
+        mode, desired = self._desired(now, room, state, info, setback)
+        info["mode"] = mode
+        state.desired, state.mode = desired, mode
+        if desired is not None and info["climates"]:
+            await self._ensure_manual(now, room, state, info)
+            await self._apply(now, room, state, info, desired, setback, duty)
+        if mode == "aus" and info["climates"]:
+            self._observe(now, room, state, info, setback, outside)
+        else:
+            self._track_cycle(now, room, state, info, desired, outside)
+        state.status = self._room_status(room, state, info, desired)
+        if info["target_now"] is not None and info["temp"] is not None:
+            state.seen = True
+
+    # ------------------------------------------------------------ Stoerungen
+
+    def _watch(self, now: datetime, key: str, text: str | None, after: timedelta) -> None:
+        """Zustand beobachten: haelt er laenger als 'after' an, gilt er als Stoerung (text None = in Ordnung)."""
+        if text is None:
+            self._watching.pop(key, None)
+            self.problems.pop(key, None)
+            return
+        since = self._watching.setdefault(key, now)
+        if now - since >= after:
+            self.problems[key] = text
+
+    def _check_problems(self, now: datetime, infos: dict[str, dict[str, Any]]) -> None:
+        coordinator = self.runtime.coordinator
+        text = None
+        if not coordinator.last_update_success:
+            text = f"Der Nextcloud-Kalender ist nicht erreichbar ({coordinator.last_exception}). " + (
+                f"Geheizt wird nach dem Stand vom {_local(coordinator.data.fetched)}."
+                if coordinator.calendar_usable
+                else "Die Automatik kann nicht steuern, es gilt das Homematic-Profil."
+            )
+        elif coordinator.failing_calendars:
+            text = "Nicht lesbar, es gilt ein älterer Stand: Kalender " + ", ".join(coordinator.failing_calendars) + "."
+        self._watch(now, "calendar", text, SOURCE_ALERT_AFTER)
+        for room, info in infos.items():
+            state = self.rooms[room]
+            used = bool(info["climates"]) and self.enabled(room)
+            lost = used and (info["temp"] is None or info["target_now"] is None)
+            self._watch(
+                now, f"thermostat_{room}", f"{room}: Thermostat nicht erreichbar." if lost else None, THERMOSTAT_ALERT_AFTER
+            )
+            error = state.send_error
+            if error is None and room in self._handover and not self.controlled(room):
+                error = "Rückgabe an das Homematic-Profil klappt nicht"
+            self._watch(now, f"send_{room}", f"{room}: {error}." if error else None, SEND_ALERT_AFTER)
+            wrong = (
+                used and not lost and not error and state.desired is not None and not info.get("boost")
+                and abs(info["target_now"] - round(state.desired * 2) / 2) >= SETPOINT_TOLERANCE
+            )
+            self._watch(
+                now,
+                f"setpoint_{room}",
+                f"{room}: Das Thermostat übernimmt den Sollwert {state.desired:.1f} °C nicht "
+                f"(steht auf {info['target_now']:.1f} °C)." if wrong else None,
+                MISMATCH_ALERT_AFTER,
+            )
+
+    def _publish_problems(self, now: datetime) -> None:
+        self.checked = True
+        if not self.problems:
+            self.problem_since = None
+        elif self.problem_since is None:
+            self.problem_since = now
+            _LOGGER.warning("Stoerung: %s", " ".join(self.problems.values()))
         async_dispatcher_send(self.hass, signal_status(self.entry))
 
     # ------------------------------------------------------- Messen und Lernen
@@ -1121,6 +1235,13 @@ class HeatingController:
         measured = flow_share(flow, self.learner.flow_full)
         if measured is not None and measured < 0.95:
             self.gauge.e = min(self.gauge.e, 0.25 * plant.e_buf * measured)
+        # Speicherfuehler: faellt er, ist der Puffer leer, egal was das Modell meint; ist er
+        # heiss, hat der Puffer mindestens noch volle Versorgung (unteres Viertel, plant_step)
+        tank = self._tank()
+        level = tank_level(tank)
+        if level is not None:
+            edge = 0.25 * plant.e_buf
+            self.gauge.e = max(self.gauge.e, edge) if level >= 1.0 else edge * level
         if not samples:
             return
         fraction = self.gauge.e / plant.e_buf if plant.e_buf > 0 else 0.0
@@ -1139,6 +1260,7 @@ class HeatingController:
             flow,
             share,
             boiler,
+            tank,
         )
         if self.learner.plant.episodes != episodes:
             self._force_plan = True  # neue Parameter
@@ -1328,9 +1450,10 @@ class HeatingController:
             }
             # Kesselleistung (eigener Sensor, Prozent der Nennleistung)
             boiler_id = registry.async_get_entity_id("sensor", DOMAIN, room_unique_id(self.entry, None, "boiler_power"))
+            tank_id = registry.async_get_entity_id("sensor", DOMAIN, room_unique_id(self.entry, None, "boiler_dhw"))
             entity_ids = sorted(
                 {e for climates, valves in sources.values() for e in climates + valves}
-                | {e for e in (outside_id, flow_id, boiler_id) if e}
+                | {e for e in (outside_id, flow_id, boiler_id, tank_id) if e}
                 | {e for pair in offset_ids.values() for e in pair if e}
             )
             if not entity_ids:
@@ -1385,12 +1508,15 @@ class HeatingController:
             # Kesselleistung: "unbekannt"/"nicht verfuegbar" als Luecke (NaN), sonst
             # gaelte der letzte Wert weiter; gleichbleibende Werte speichert der
             # Recorder nur einmal, deshalb kein kurzes Hoechstalter
-            boiler_power: Series = []
-            for state in (states or {}).get(boiler_id, []) if boiler_id else []:
-                try:
-                    boiler_power.append((state.last_updated, float(state.state)))
-                except (TypeError, ValueError):
-                    boiler_power.append((state.last_updated, math.nan))
+            def with_gaps(entity_id: str | None) -> Series:
+                result: Series = []
+                for state in (states or {}).get(entity_id, []) if entity_id else []:
+                    try:
+                        result.append((state.last_updated, float(state.state)))
+                    except (TypeError, ValueError):
+                        result.append((state.last_updated, math.nan))
+                return result
+
             fresh = Learner()
             old = self.learner
             self._update_sources(list(sources), end)
@@ -1408,8 +1534,9 @@ class HeatingController:
                 end,
                 prior,
                 PlantParams(p_max_kw=self._boiler_nominal_kw()),
-                boiler_power,
+                with_gaps(boiler_id),
                 self._calibration_spans(end),
+                with_gaps(tank_id),
             )
             # Sicherheitsfaktoren bleiben, ausser sie stammen noch vom frueheren Fuehler
             for room in sources:
@@ -1455,6 +1582,7 @@ class HeatingController:
         inputs = []
         calibration_rooms = self._calibration_rooms()
         groups = self.room_groups()
+        walls = self.learner.wall_temps()
         for room, info in infos.items():
             if not info["climates"] or info["temp"] is None:
                 continue
@@ -1495,6 +1623,7 @@ class HeatingController:
                     valve=info["valve"],
                     group=groups.get(room),
                     door_open=self._door_open(groups.get(room)),
+                    wall=walls.get(room),
                 )
             )
         return inputs
@@ -1565,7 +1694,7 @@ class HeatingController:
                         f"plan_{room}",
                         f"{room} wird voraussichtlich nicht rechtzeitig warm",
                         f"Laut Plan ist {room} erst um {self._clock(plan.reach)} warm "
-                        f"(Frist {self._clock(plan.deadline)}). höhere Priorität anderer Räume oder "
+                        f"(Frist {self._clock(plan.deadline)}). Höhere Priorität anderer Räume oder "
                         "die Außentemperatur lassen nicht mehr zu.",
                     )
             elif self._late_notified.pop(room, None) is not None:
@@ -1660,13 +1789,15 @@ class HeatingController:
             return
         state.mode_command_at = now
         try:
-            await self.hass.services.async_call(
+            await self._call(
                 "climate", "set_hvac_mode", {"entity_id": auto, "hvac_mode": "heat"}, blocking=True
             )
             self._sent.append(now)
+            state.send_error = None
             _LOGGER.info("%s: Heizgruppe auf Manuell gestellt", room)
         except Exception as err:  # noqa: BLE001
-            _LOGGER.warning("%s: Umschalten auf Manuell fehlgeschlagen: %s", room, err)
+            state.send_error = "Umschalten auf Manuell klappt nicht"
+            _LOGGER.warning("%s: Umschalten auf Manuell fehlgeschlagen: %r", room, err)
 
     async def _apply(
         self,
@@ -1684,6 +1815,8 @@ class HeatingController:
         if current is None or info.get("boost"):
             return  # waehrend eines Boosts nichts senden, er endet von selbst
         if abs(current - desired) < SETPOINT_TOLERANCE:
+            if state.mode_command_at is None or now - state.mode_command_at >= MIN_COMMAND_GAP:
+                state.send_error = None
             return
         ours = state.last_command is not None and abs(current - state.last_command) < SETPOINT_TOLERANCE
         profile_reset = abs(current - setback) < SETPOINT_TOLERANCE
@@ -1716,17 +1849,19 @@ class HeatingController:
         if len(self._sent) >= MAX_COMMANDS_PER_HOUR and desired < current:
             return
         try:
-            await self.hass.services.async_call(
+            await self._call(
                 "climate",
                 "set_temperature",
                 {"entity_id": info["climates"], "temperature": desired},
                 blocking=True,
             )
         except Exception as err:  # noqa: BLE001
-            _LOGGER.warning("%s: Sollwert %.1f nicht gesendet: %s", room, desired, err)
+            _LOGGER.warning("%s: Sollwert %.1f nicht gesendet: %r", room, desired, err)
+            state.send_error = "Der Sollwert lässt sich nicht senden"
             state.last_command_at = now  # in MIN_COMMAND_GAP erneut versuchen
             return
         self._sent.append(now)
+        state.send_error = None
         state.before_command = current
         state.last_command = desired
         state.last_command_at = now
@@ -1914,7 +2049,7 @@ class HeatingController:
         solo = None
         outside = self._outside_now()
         if info["temp"] is not None and outside is not None:
-            solo = solo_minutes(params, plant, t_from=info["temp"], t_to=info["comfort"], outside=outside, limit=24 * 60)
+            solo = solo_minutes(params, plant, t_from=info["temp"], t_to=info["comfort"], outside=outside, limit=24 * 60, wall=self.learner.wall_temps().get(room))
         return {
             "solo": None if solo is None or solo >= 24 * 60 else round(solo),
             "mode": info.get("mode"),
@@ -1948,6 +2083,10 @@ class HeatingController:
             "w": params.w,
             "d": params.d,
             "tau": params.tau,
+            "c": params.c,
+            "r": params.r,
+            "m": params.m,
+            "wall": self.learner.wall_temps().get(room),
             "boost": info.get("boost", False),
             "sigma": self.learner.sigma(room),
             "curve": params.curve,
@@ -2013,6 +2152,10 @@ class HeatingController:
                 "gamma_unsicherheit": sigma.get(f"{room}|gamma"),
                 "austausch_nachbarn_pro_h": (fit.get("values") or {}).get(f"{room}|k"),
                 "austausch_unsicherheit_pro_h": sigma.get(f"{room}|k"),
+                "uebergang_waende_pro_h": (fit.get("values") or {}).get(f"{room}|c"),
+                "speicher_luft_zu_waenden": (fit.get("values") or {}).get(f"{room}|r"),
+                "waerme_bei_leerem_puffer": (fit.get("values") or {}).get(f"{room}|m"),
+                "waerme_bei_leerem_puffer_unsicherheit": sigma.get(f"{room}|m"),
                 "aufheizdauer_prozent": round(100 * (fit.get("duration_sigma") or {}).get(room, 0.0)),
             }
             change = self.learner.sensor_changes.get(room)
@@ -2135,15 +2278,22 @@ class HeatingController:
             elif self.enabled(None):
                 self._handover = {room for room in self.rooms if self.enabled(room)}
             self._calendar_ok = usable
-        if not self.enabled(None) or (self.calibration is not None and self.calibration.running):
+        if self.calibration is not None and self.calibration.running:
             return
+        # Auch bei ausgeschalteter Automatik: eine fehlgeschlagene Rueckgabe wiederholen
+        now = dt_util.utcnow()
         for room in list(self._handover):
+            if self.controlled(room):
+                self._handover.discard(room)
+                continue
+            state = self.rooms.setdefault(room, RoomState())
             climates, _ = self._climates(room)
             states = [self.hass.states.get(c) for c in climates]
             if any(s is None or s.state in (STATE_UNAVAILABLE, STATE_UNKNOWN) for s in states):
                 continue  # nach einem Neustart meldet Homematic IP erst spaeter Werte
-            await self._release(room, "Kalender fehlt")
-            self._handover.discard(room)
+            if state.release_at is not None and now - state.release_at < MIN_COMMAND_GAP:
+                continue
+            await self._release(room, "Kalender fehlt" if self.enabled(None) else "Automatik aus")
 
     def _notify(self, key: str, title: str, message: str) -> None:
         persistent_notification.async_create(

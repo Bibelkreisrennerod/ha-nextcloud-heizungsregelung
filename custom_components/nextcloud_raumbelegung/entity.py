@@ -43,7 +43,6 @@ def boiler_device_info(entry: ConfigEntry) -> DeviceInfo:
         name="Kessel",
         manufacturer="NBE",
         model="Pelletkessel (StokerCloud)",
-        via_device=(DOMAIN, f"{entry.entry_id}_global"),
     )
 
 

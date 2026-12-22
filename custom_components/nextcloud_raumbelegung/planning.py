@@ -58,7 +58,10 @@ from .physics import (
     plant_step,
     hold_opening,
     room_step,
+    shortage,
+    supplied,
     valve,
+    wall_step,
 )
 
 STEP = timedelta(minutes=10)
@@ -98,6 +101,7 @@ class RoomInput:
     # Raumgruppe (durch Tueren verbunden); Waermeaustausch k aus params
     group: str | None = None
     door_open: float = 1.0  # Anteil der Zeit mit offenen Tueren (aus der Anpassung)
+    wall: float | None = None  # geschaetzte Temperatur der Waende (None = wie die Luft)
 
     def target(self, index: int) -> float:
         return self.targets[index] if index < len(self.targets) else self.comfort
@@ -184,10 +188,14 @@ def simulate(
     params = [
         # vorsichtig = jeder Raum reagiert um den Sicherheitsfaktor langsamer
         # (Aufheizen, Auskuehlen, Totzeit), Aufheizdauern also um diesen Faktor laenger
-        replace(r.params, a=r.params.a / factor, b=r.params.b / factor, d=r.params.d * factor, tau=r.params.tau * factor)
+        replace(
+            r.params, a=r.params.a / factor, b=r.params.b / factor, c=r.params.c / factor,
+            d=r.params.d * factor, tau=r.params.tau * factor,
+        )
         for r, factor in ((r, r.safety if cautious else 1.0) for r in rooms)
     ]
-    delays = [Delay(p.d, STEP_H, r.valve or 0.0, p.tau) for r, p in zip(rooms, params)]
+    walls = [r.temp if r.wall is None else r.wall for r in rooms]
+    delays = [Delay(p.d, STEP_H, p.heat(r.valve or 0.0), p.tau) for r, p in zip(rooms, params)]
     reach: dict[str, datetime | None] = {r.name: None for r in rooms}
     peak = {r.name: r.temp for r in rooms}
     energy = 0.0
@@ -195,16 +203,21 @@ def simulate(
     while moment < until:
         setpoints = [setpoint_at(r, plans.get(r.name, RoomPlan()), moment, idle) for r in rooms]
         out = outside(moment)
-        exchanges = [_exchange(i, rooms, params, temps) for i in range(len(rooms))]
+        exchanges = [
+            _exchange(i, rooms, params, temps) + p.c * (w - t)
+            for i, (p, w, t) in enumerate(zip(params, walls, temps))
+        ]
         valves = [
             valve(s, t, p.curve, hold_opening(p, t, out, x))
             for s, t, p, x in zip(setpoints, temps, params, exchanges)
         ]
-        demand = sum(p.demand(v) for p, v in zip(params, valves))
-        supply, share = plant_step(demand, plant, state, STEP_H)
+        demands = [(p.demand(v), p.m) for p, v in zip(params, valves)]
+        supply, share = plant_step(sum(d for d, _ in demands), plant, state, STEP_H)
+        lack = shortage(demands, share)
+        walls = [wall_step(w, t, p, STEP_H) for w, t, p in zip(walls, temps, params)]
         energy += supply * STEP_H
         temps = [
-            room_step(t, p, delay.push(p.heat(v) * share), out, STEP_H, x)
+            room_step(t, p, delay.push(p.heat(v) * supplied(p, lack)), out, STEP_H, x)
             for t, p, v, delay, x in zip(temps, params, valves, delays, exchanges)
         ]
         moment += STEP
@@ -277,7 +290,8 @@ def _idle_window(rooms: list[RoomInput], plans: dict[str, RoomPlan]) -> Window:
     heating = [r for r in rooms if plans[r.name].deadline is not None and plans[r.name].heat_start() is not None]
     if not heating:
         return Window()
-    if max(r.params.w for r in heating) < 0.8 and sum(r.params.w for r in heating) <= 1.0:
+    loads = [r.params.demand(max(r.params.curve or (1.0,))) for r in heating]  # an der Hoechstoeffnung
+    if max(loads) < 0.8 and sum(loads) <= 1.0:
         return Window()
     return Window(
         min(plans[r.name].heat_start() for r in heating),

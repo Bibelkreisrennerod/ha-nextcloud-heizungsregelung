@@ -1,4 +1,4 @@
-"""Binaersensoren je Raum: Heizbedarf (Steuerung), Belegt (Kalender), Modell kalibriert."""
+"""Binaersensoren: Stoerung (Anlage); je Raum Heizbedarf, Belegt (Kalender), Modell kalibriert."""
 
 from __future__ import annotations
 
@@ -21,11 +21,33 @@ async def async_setup_entry(
         entry,
         async_add_entities,
         lambda room: [HeatingDemand(entry, room), Occupied(entry, room), ModelCalibrated(entry, room)],
+        [Problem(entry, None, "problem")],
     )
 
 
 def _iso(value):
     return dt_util.as_local(value).isoformat(timespec="minutes") if value else None
+
+
+class Problem(StatusEntity, BinarySensorEntity):
+    """An, wenn die Steuerung nicht so arbeitet, wie sie soll (fuer Benachrichtigungen)."""
+
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    @property
+    def is_on(self) -> bool | None:
+        controller = self._controller
+        return bool(controller.problems) if controller is not None and controller.checked else None
+
+    def _extra(self) -> dict[str, Any] | None:
+        controller = self._controller
+        if controller is None:
+            return None
+        return {
+            "gruende": list(controller.problems.values()),
+            "seit": _iso(controller.problem_since),
+            "automatik": "an" if controller.enabled(None) else "aus",
+        }
 
 
 class HeatingDemand(StatusEntity, BinarySensorEntity):

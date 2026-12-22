@@ -252,6 +252,9 @@ class CoolingRateSensor(StatusEntity, SensorEntity):
             "zeitkonstante_h": round(1 / a, 1) if a else None,
             "messfenster": self._status.get("cool_windows"),
             "unsicherheit_prozent": _spread(self._status, "a"),
+            # Waende und Einrichtung als zweiter Speicher (geschaetzt, nicht gemessen)
+            "waende_temperatur": round(wall, 1) if (wall := self._status.get("wall")) is not None else None,
+            "uebergang_waende_pro_h": round(c, 3) if (c := self._status.get("c")) else None,
         }
 
 
@@ -304,6 +307,7 @@ class PowerDemandSensor(StatusEntity, SensorEntity):
             "kw": round(w * kw, 1) if w is not None and kw else None,
             "gemessen": status.get("w_measured", False),
             "unsicherheit_prozent": _spread(status, "w"),
+            "waerme_bei_leerem_puffer_prozent": round(100 * m) if (m := status.get("m")) is not None else None,
         }
 
 

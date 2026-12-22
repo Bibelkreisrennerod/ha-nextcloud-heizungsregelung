@@ -56,6 +56,9 @@
       },
       "calibrated": {
         "name": "Model calibrated"
+      },
+      "global_problem": {
+        "name": "Problem"
       }
     },
     "number": {

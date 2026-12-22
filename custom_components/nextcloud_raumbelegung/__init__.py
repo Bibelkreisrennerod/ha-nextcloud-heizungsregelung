@@ -12,6 +12,7 @@ from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
@@ -105,7 +106,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator = RoomCoordinator(hass, entry)
     if not await coordinator.async_start():
         raise ConfigEntryNotReady(f"Nextcloud nicht erreichbar: {coordinator.last_exception}")
-    runtime = RuntimeData(coordinator=coordinator)
+    store: Store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.einstellungen")
+    try:
+        saved = {str(k): float(v) for k, v in (await store.async_load() or {}).items()}
+    except (AttributeError, TypeError, ValueError):
+        saved = {}
+    runtime = RuntimeData(coordinator=coordinator, saved=saved, store=store)
     entry.runtime_data = runtime
     # Erst die Entitaeten (sie stellen die gespeicherten Einstellungen wieder her),
     # dann die Steuerung starten.

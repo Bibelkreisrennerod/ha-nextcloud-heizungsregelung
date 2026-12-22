@@ -3,6 +3,8 @@
 Raeume (je Raum r, Zeit in Stunden):
 
     dT_r/dt = b_r * h_r(t - d_r) - a_r * (T_r - T_aussen) + k_r * o_g * (Tn_r - T_r)
+              + c_r * (W_r - T_r)
+    dW_r/dt = c_r * r_r * (T_r - W_r)
 
     a_r  Auskuehlkonstante (1/h): Waermeverlust / Waermespeicher des Raums
     b_r  Aufheizrate bei offenen Ventilen und voller Versorgung (K/h)
@@ -16,6 +18,13 @@ Raeume (je Raum r, Zeit in Stunden):
          mittlere Temperatur, o_g Tuerzustand der Gruppe (1 offen, 0 zu; wird
          in der Anpassung je halbe Stunde geschaetzt, in der Planung zaehlt
          vorsichtig nur der Verlust)
+    W_r  Temperatur von Waenden, Boden und Einrichtung (nicht messbar, aus dem
+         Verlauf der Raumtemperatur fortgeschrieben), c_r Waermeuebergang Luft -
+         Waende (1/h), r_r Waermespeicher der Luft im Verhaeltnis zu dem der
+         Waende. Ab 0.9: nach dem Heizen faellt die Temperatur erst schnell
+         (Luft gibt an die kalten Waende ab), dann langsam; mit nur einem
+         Speicher ging beides nicht zugleich (Messungen 12.-22.12.2026: Fehler
+         2 h voraus ohne Heizen im Mittel 0,45 -> 0,33 K)
     d_r  Totzeit (h): so lange dauert es, bis Waerme aus geoeffneten Ventilen
          am Temperaturfuehler ankommt (Heizkoerper aufwaermen, Luft umwaelzen)
 
@@ -29,7 +38,11 @@ Kessel und Puffer (Leistungen in Vielfachen der Kessel-Dauerleistung):
 
 Ist der Puffer voll, bekommt jeder Raum, was er braucht; die Luecke zum
 Kessel deckt der Puffer. Wird er leer, sinkt der Vorlauf und alle offenen
-Raeume teilen sich die Kesselleistung. Der Kessel springt an, wenn der
+Raeume teilen sich die Kesselleistung, aber nicht gleichmaessig (ab 0.9): Raum
+r bekommt 1 - (1 - m_r) * Mangel, m_r = Waermeanteil bei leerem Puffer (gemessen:
+Kueche 0,6, Saal 0,4, Nebenraeume und Vorraum fast 0). Der Mangel (0..1) folgt aus
+der Energiebilanz (shortage) oder direkt aus dem Fuehler im Speicher
+(tank_level). Der Kessel springt an, wenn der
 Puffer unter 90 % faellt, und liefert erst nach seiner Anlaufzeit.
 
 Ventilkennlinie: Die Homematic-Thermostate regeln selbst (PI-Regler, der
@@ -57,6 +70,11 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 REACH_TOLERANCE = 0.5  # "warm" = Sollwert minus diese Kelvin
+# Speicherfuehler ("Warmwasser" in StokerCloud, Grad): darueber voll versorgt, darunter
+# leer. 12.-22.12.2026: er faellt binnen einer Stunde von 57 auf 25 Grad, waehrend die
+# Raeume trotz offener Ventile kaum waermer werden, und steigt danach wieder auf ueber 60.
+TANK_FULL = 55.0
+TANK_EMPTY = 28.0
 
 # Stuetzstellen der Ventilkennlinie: Abweichung Soll minus Ist (K)
 CURVE_DEV = (-1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0)
@@ -98,6 +116,9 @@ class RoomParams:
     # Nur fuer Messwerte vor einem Fuehlerwechsel (estimation.py): so viel K zeigte
     # der alte Fuehler am Heizkoerper bei voller Waermeabgabe mehr an als der Raum
     excess: float = 0.0
+    c: float = 0.0  # Waermeuebergang Luft - Waende (1/h); 0 = nur ein Speicher
+    r: float = 0.15  # Speicher der Luft / Speicher der Waende
+    m: float = 0.0  # Waermeanteil bei leerem Puffer (ueberall 0 = gleichmaessig verteilt)
 
     def heat(self, opening: float) -> float:
         """Anteil der vollen Heizkoerperleistung bei dieser Ventilstellung."""
@@ -243,6 +264,37 @@ def plant_step(
     return supply, share
 
 
+def tank_level(temp: float | None) -> float | None:
+    """Versorgung laut Speicherfuehler: 1 = voll, 0 = leer."""
+    if temp is None:
+        return None
+    return min(max((temp - TANK_EMPTY) / (TANK_FULL - TANK_EMPTY), 0.0), 1.0)
+
+
+def shortage(demands: list[tuple[float, float]], share: float) -> float:
+    """Mangel 0..1, mit dem die Raeume zusammen genau share ihres Bedarfs bekommen.
+
+    demands: (Bedarf, m) je Raum. Mit m = 0 ueberall bekommt jeder genau share.
+    """
+    if share >= 1.0:
+        return 0.0
+    total = sum(d for d, _ in demands)
+    flexible = sum(d * (1.0 - m) for d, m in demands)
+    if flexible <= 1e-9:
+        return 1.0 if total > 1e-9 else 0.0
+    return min((1.0 - share) * total / flexible, 1.0)
+
+
+def supplied(params: RoomParams, lack: float) -> float:
+    """Anteil des Bedarfs, den ein Raum bei diesem Mangel bekommt."""
+    return 1.0 - (1.0 - params.m) * lack
+
+
+def wall_step(wall: float, temp: float, params: RoomParams, dt: float) -> float:
+    """Temperatur der Waende um dt Stunden fortschreiben."""
+    return wall + (temp - wall) * (1.0 - math.exp(-params.c * params.r * dt))
+
+
 class Delay:
     """Weg der Waerme vom Ventil in den Raum: Totzeit, dann Traegheit.
 
@@ -289,15 +341,21 @@ def solo_minutes(
     t_to: float = 21.0,
     outside: float = 0.0,
     limit: float = 24 * 60,
+    wall: float | None = None,
 ) -> float:
-    """Aufheizdauer eines Raums, der allein heizt (voller Puffer), in Minuten."""
+    """Aufheizdauer eines Raums, der allein heizt (voller Puffer), in Minuten.
+
+    wall: Temperatur der Waende zu Beginn (ohne Angabe wie die Raumluft)."""
     state = PlantState(plant.e_buf)
     temp, minutes, dt = t_from, 0.0, 5 / 60
+    wall = t_from if wall is None else wall
     delay = Delay(params.d, dt, lag=params.tau)
     while temp < t_to - REACH_TOLERANCE and minutes < limit:
-        opening = valve(t_to, temp, params.curve, hold_opening(params, temp, outside))
+        flux = params.c * (wall - temp)
+        opening = valve(t_to, temp, params.curve, hold_opening(params, temp, outside, flux))
         _, share = plant_step(params.demand(opening), plant, state, dt)
-        temp = room_step(temp, params, delay.push(params.heat(opening) * share), outside, dt)
+        wall = wall_step(wall, temp, params, dt)
+        temp = room_step(temp, params, delay.push(params.heat(opening) * share), outside, dt, flux)
         minutes += 5
     return minutes
 

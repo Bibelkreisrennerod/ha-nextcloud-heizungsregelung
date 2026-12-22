@@ -76,6 +76,8 @@ class SettingNumber(Explained, RestoreNumber):
         last = await self.async_get_last_number_data()
         if last is not None and last.native_value is not None:
             self._attr_native_value = last.native_value
+        elif (saved := self._entry.runtime_data.saved_value(self._room, self._key)) is not None:
+            self._attr_native_value = saved
         self._publish()
 
     async def async_set_native_value(self, value: float) -> None:
@@ -87,4 +89,4 @@ class SettingNumber(Explained, RestoreNumber):
             controller.request_update()
 
     def _publish(self) -> None:
-        self._entry.runtime_data.settings[(self._room, self._key)] = float(self._attr_native_value)
+        self._entry.runtime_data.publish(self._room, self._key, float(self._attr_native_value))

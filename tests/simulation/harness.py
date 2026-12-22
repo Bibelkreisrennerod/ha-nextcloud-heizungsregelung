@@ -43,7 +43,7 @@ def pi_valve(r,setpoint,temp,integral,dt):
 TPLANT=P.PlantParams(e_buf=0.7,t_start=0.3,p_max_kw=30)
 class World:
     def __init__(s,start):
-        s.t=start; s.start=start; s.boiler=0.0; s.temps={r:14.0 for r in ROOMS}; s.set={r:14.0 for r in ROOMS}; s.state=P.PlantState(TPLANT.e_buf); s.valves={r:0.0 for r in ROOMS}
+        s.t=start; s.start=start; s.boiler=0.0; s.temps={r:14.0 for r in ROOMS}; s.walls={r:14.0 for r in ROOMS}; s.tank=62.0; s.set={r:14.0 for r in ROOMS}; s.state=P.PlantState(TPLANT.e_buf); s.valves={r:0.0 for r in ROOMS}
         s.integral={r:0.0 for r in ROOMS}
         s.offset={r:0.0 for r in ROOMS}  # Temperatur-Offset am Thermostat: verschiebt Anzeige und Regelung
         s.bias={r:0.0 for r in ROOMS}  # Fuehler misst so viel zu warm (z. B. nah am Heizkoerper); der Offset gleicht das aus
@@ -64,13 +64,17 @@ class World:
         sup,share=P.plant_step(D,TPLANT,s.state,dt)
         s.boiler=1.0 if was_on and on_for>=TPLANT.t_start else 0.0  # gemessene Kesselleistung (Anteil)
         s.flow=20+50*share
+        # Versorgung je Raum (m) und Speicherfuehler: kalt, sobald der Puffer leer ist
+        lack=P.shortage([(TRUE[r].demand(s.valves[r]),TRUE[r].m) for r in ROOMS],share)
+        s.tank=62.0 if lack<=0 and s.state.e>0.25*TPLANT.e_buf else 55.0-27.0*lack
         s.energy=getattr(s,'energy',0.0)+sup*dt
         out=s.outside(s.t)
         before=dict(s.temps)
         for r in ROOMS:
             g=GROUPS[r]; others=[before[x] for x in ROOMS if x!=r and GROUPS[x]==g]
             ex=TRUE[r].k*s.door(g)*(sum(others)/len(others)-before[r]) if others else 0.0
-            s.temps[r]=P.room_step(before[r],TRUE[r],s.delays[r].push(TRUE[r].heat(s.valves[r])*share),out,dt,ex)
+            ex+=TRUE[r].c*(s.walls[r]-before[r]); s.walls[r]=P.wall_step(s.walls[r],before[r],TRUE[r],dt)
+            s.temps[r]=P.room_step(before[r],TRUE[r],s.delays[r].push(TRUE[r].heat(s.valves[r])*P.supplied(TRUE[r],lack)),out,dt,ex)
         s.t+=timedelta(minutes=minutes)
     def reading(s,r):  # 0,1 K Aufloesung wie Homematic, mit Offset wie angezeigt
         return round((s.temps[r]+s.bias[r]+s.offset[r])*10)/10
