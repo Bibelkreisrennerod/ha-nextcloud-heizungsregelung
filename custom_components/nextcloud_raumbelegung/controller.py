@@ -60,7 +60,7 @@ from .const import (
     BOILER_ALERT_AFTER,
     BOILER_INTERVAL,
     BOILER_NOMINAL_KW,
-    CALIBRATION_HOURS,
+    CALIBRATION_FREE_HOURS,
     CALL_TIMEOUT,
     CALIBRATION_OTHERS_DROP,
     CALIBRATION_REST,
@@ -235,7 +235,7 @@ class Calibration:
     rooms: list[str]
     target: float
     others: float
-    hours: float
+    hours: float | None  # None: ohne Zeitgrenze, bis alle Raeume warm sind
     requested: datetime
     started: datetime | None = None
     reached: dict[str, datetime] = field(default_factory=dict)
@@ -264,7 +264,7 @@ class Calibration:
             rooms=list(data["rooms"]),
             target=float(data["target"]),
             others=float(data["others"]),
-            hours=float(data["hours"]),
+            hours=None if data.get("hours") is None else float(data["hours"]),
             requested=parse(data["requested"]),
             started=parse(data.get("started")),
             reached={room: parse(at) for room, at in (data.get("reached") or {}).items()},
@@ -588,17 +588,19 @@ class HeatingController:
         missing = [room for room in rooms if not self._climates(room)[0]]
         if missing:
             raise HomeAssistantError(f"Ohne Thermostat: {', '.join(missing)}")
-        hours = hours or CALIBRATION_HOURS
         now = dt_util.utcnow()
         setback = self.setting(None, "setback")
         others = others if others is not None else setback - CALIBRATION_OTHERS_DROP
+        # Ohne Zeitgrenze ist das Ende offen; frei sein muss mindestens die uebliche
+        # Dauer. Dauert es laenger, endet der Lauf rechtzeitig vor dem naechsten
+        # Termin (_calibration_blocked_by).
         # Spaetestes Ende des Laufs, danach muessen die Raeume fuer den naechsten
         # Termin noch aufheizen (die anderen Raeume stehen dann unter der Absenkung):
         # ein Termin am naechsten Morgen nach einem Lauf in der Nacht zaehlt mit.
         # Startpunkt: die anderen Raeume kuehlen waehrend des Laufs Richtung
         # "andere_raeume", in einigen Stunden aber selten mehr als 2 K unter die Absenkung
         follow = self._calibration_followup(known, max(others, setback - 2.0), now)
-        horizon = now + CALIBRATION_WAIT + timedelta(hours=hours + 1) + follow
+        horizon = now + CALIBRATION_WAIT + timedelta(hours=(hours or CALIBRATION_FREE_HOURS) + 1) + follow
         if not self.runtime.coordinator.calendar_usable:
             self._notify(
                 "calibration_calendar",
@@ -652,6 +654,21 @@ class HeatingController:
             )
             longest = max(longest, minutes * self.learner.safety(room) + EARLY_MINUTES)
         return timedelta(minutes=min(longest, 12 * 60))
+
+    def _calibration_blocked_by(self, now: datetime) -> Any | None:
+        """Termin, fuer den ein laufender Kalibrierlauf jetzt Platz machen muss (oder None)."""
+        data = self.runtime.coordinator.data
+        calibration = self.calibration
+        if data is None or calibration is None:
+            return None
+        coming = [e for e in data.events if e.rooms and not e.all_day and e.end > now]
+        if not coming:
+            return None
+        event = min(coming, key=lambda e: e.start)
+        if event.start - now > timedelta(hours=13):
+            return None  # Aufheizen danach dauert hoechstens 12 h
+        start_temp = max(calibration.others, self.setting(None, "setback") - 2.0)
+        return event if now + self._calibration_followup(data.rooms, start_temp, now) >= event.start else None
 
     async def async_stop_calibration(self, reason: str = "abgebrochen") -> None:
         calibration = self.calibration
@@ -708,8 +725,11 @@ class HeatingController:
                 self._save()
         if len(calibration.reached) == len(calibration.rooms):
             self.hass.async_create_task(self.async_stop_calibration("beendet"))
-        elif now - calibration.started > timedelta(hours=calibration.hours):
+        elif calibration.hours is not None and now - calibration.started > timedelta(hours=calibration.hours):
             self.hass.async_create_task(self.async_stop_calibration("abgebrochen (Zeit überschritten)"))
+        elif (event := self._calibration_blocked_by(now)) is not None:
+            start = dt_util.as_local(event.start).strftime("%d.%m. %H:%M")
+            self.hass.async_create_task(self.async_stop_calibration(f"abgebrochen (nächster Termin {start})"))
 
     # ---------------------------------------------------------- Fuehlerwechsel
 

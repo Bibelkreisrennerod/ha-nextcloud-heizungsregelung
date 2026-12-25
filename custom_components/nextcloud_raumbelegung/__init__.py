@@ -49,7 +49,7 @@ CALIBRATE_SCHEMA = vol.Schema(
         vol.Required("raeume"): vol.All(cv.ensure_list, [cv.string]),
         vol.Optional("zieltemperatur"): vol.All(vol.Coerce(float), vol.Range(min=15, max=25)),
         vol.Optional("andere_raeume"): vol.All(vol.Coerce(float), vol.Range(min=5, max=20)),
-        vol.Optional("hoechstens_stunden"): vol.All(vol.Coerce(float), vol.Range(min=1, max=12)),
+        vol.Optional("hoechstens_stunden"): vol.All(vol.Coerce(float), vol.Range(min=1, max=72)),
     }
 )
 

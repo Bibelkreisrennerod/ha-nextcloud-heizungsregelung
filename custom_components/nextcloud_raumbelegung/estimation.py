@@ -91,6 +91,7 @@ SIGMA_MIN = 0.15  # K, so genau kann ein Modell die Raumtemperatur hoechstens tr
 CORRELATION = 6.0  # ueberlappende Vorhersagen sind nicht unabhaengig: Information so viel kleiner
 LACK_SIGMA = 0.3  # so genau trifft das Kesselmodell den gemessenen Mangel an Versorgung
 MAX_ITER = 15
+RUN_LIMIT_H = 48.0  # so weit wird die Dauer eines Testlaufs hoechstens vorausgerechnet
 HEATING_SHARE = 0.3  # Ventil ab diesem Anteil der Hoechstoeffnung: Vorhersage "mit Heizen"
 CHECK_HORIZON = 24  # Messpunkte (2 h): Horizont fuer "kalibriert"
 SENSOR_SETTLE = 7200  # s: so lange nach einem Wechsel misst ein neuer Fuehler noch nicht den Raum (Handwaerme)
@@ -952,8 +953,12 @@ def _simulate_run(
     outside: float,
     hours: float,
     groups: dict[str, str] | None = None,
+    until_warm: bool = False,
 ) -> tuple[dict[str, list[float]], float | None]:
-    """Testlauf im Modell (Tueren offen): Temperaturen alle 15 min, Dauer bis alle warm (h)."""
+    """Testlauf im Modell (Tueren offen): Temperaturen alle 15 min, Dauer bis alle warm (h).
+
+    until_warm: weiterrechnen, bis alle warm sind (hoechstens RUN_LIMIT_H); die
+    Temperaturen gelten trotzdem nur fuer die ersten 'hours' Stunden."""
     state = PlantState(plant.e_buf)
     temps = {r: start for r in rooms}
     walls = {r: start for r in rooms}
@@ -962,7 +967,9 @@ def _simulate_run(
     out: dict[str, list[float]] = {r: [] for r in rooms}
     done = None
     steps = int(hours / STEP_H)
-    for k in range(steps):
+    for k in range(int(RUN_LIMIT_H / STEP_H) if until_warm else steps):
+        if k >= steps and done is not None:
+            break
         before = dict(temps)
         exchange = {}
         for room, params in rooms.items():
@@ -982,7 +989,7 @@ def _simulate_run(
             u = delays[room].push(params.heat(valves[room]) * supplied(params, lack))
             walls[room] = wall_step(walls[room], before[room], params, STEP_H)
             temps[room] += (params.b * u - params.a * (before[room] - outside) + exchange[room]) * STEP_H
-        if (k + 1) % 3 == 0:
+        if k < steps and (k + 1) % 3 == 0:
             for room in rooms:
                 out[room].append(temps[room])
         if done is None and all(temps[r] >= target - 0.5 for r in heated):
@@ -1041,7 +1048,7 @@ def rank_experiments(
     ranked = []
     for candidate in candidates:
         rooms, plant = params(vector)
-        base, done = _simulate_run(rooms, plant, candidate.rooms, target, others, start, outside, hours, groups)
+        base, done = _simulate_run(rooms, plant, candidate.rooms, target, others, start, outside, hours, groups, until_warm=True)
         flat = [x for r in room_names for x in base[r]]
         columns = []
         for i, (_room, key) in enumerate(names):
