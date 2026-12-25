@@ -208,7 +208,7 @@
         },
         "hoechstens_stunden": {
           "name": "Maximum hours",
-          "description": "Abort after this time. Default: 6."
+          "description": "Abort after this time. Empty: no time limit, the run ends when all rooms have reached the target, or in time for the next event."
         }
       }
     },

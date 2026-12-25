@@ -66,7 +66,7 @@ BOILER_NOMINAL_KW = 30.0  # Kessel-Nennleistung, falls StokerCloud keine meldet
 # Kalibrierlauf
 CALIBRATION_REST = timedelta(minutes=90)  # vorher so lange kein Raum geheizt (Puffer voll)
 CALIBRATION_WAIT = timedelta(hours=4)  # so lange auf Ruhe warten, dann abbrechen
-CALIBRATION_HOURS = 6.0  # hoechstens so lange heizen
+CALIBRATION_FREE_HOURS = 6.0  # so lange muss beim Anfordern frei sein; keine Obergrenze fuer den Lauf
 CALIBRATION_OTHERS_DROP = 4.0  # nicht beteiligte Raeume: Absenkung minus so viel
 SOURCE_ALERT_AFTER = timedelta(minutes=30)
 

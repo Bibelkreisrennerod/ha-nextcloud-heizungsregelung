@@ -212,7 +212,7 @@
         },
         "hoechstens_stunden": {
           "name": "Höchstens Stunden",
-          "description": "Abbruch nach dieser Zeit. Standard: 6."
+          "description": "Abbruch nach dieser Zeit. Leer: keine Zeitgrenze, der Lauf endet, wenn alle Räume das Ziel erreicht haben, oder rechtzeitig vor dem nächsten Termin."
         }
       }
     },
