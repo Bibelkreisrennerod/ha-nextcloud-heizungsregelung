@@ -16,8 +16,8 @@ sys.modules["homeassistant.components"].persistent_notification=pn
 ce=mod("homeassistant.config_entries"); 
 class ConfigEntry: pass
 ce.ConfigEntry=ConfigEntry
-c=mod("homeassistant.const"); c.CONF_PASSWORD="password"; c.CONF_URL="url"; c.CONF_USERNAME="username"; c.STATE_UNAVAILABLE="unavailable"; c.STATE_UNKNOWN="unknown"
-core=mod("homeassistant.core"); core.HomeAssistant=object; core.callback=lambda f:f
+c=mod("homeassistant.const"); c.CONF_PASSWORD="password"; c.CONF_URL="url"; c.CONF_USERNAME="username"; c.STATE_UNAVAILABLE="unavailable"; c.STATE_UNKNOWN="unknown"; c.EVENT_HOMEASSISTANT_STOP="homeassistant_stop"
+core=mod("homeassistant.core"); core.HomeAssistant=object; core.Event=object; core.callback=lambda f:f
 class Area:
     def __init__(s,i,n): s.id=i; s.name=n
 class AR:
@@ -79,6 +79,7 @@ class Hass:
         import os, tempfile, types
         base=tempfile.mkdtemp(prefix="nr_config_")
         s.config=types.SimpleNamespace(path=lambda *p: os.path.join(base,*p))
+        s.bus=types.SimpleNamespace(async_listen_once=lambda *a: (lambda: None))
     def async_create_task(s,c):
         import asyncio
         return asyncio.ensure_future(c)
