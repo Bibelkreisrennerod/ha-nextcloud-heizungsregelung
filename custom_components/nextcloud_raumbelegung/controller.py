@@ -44,8 +44,8 @@ from typing import Any, Callable
 
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
@@ -324,6 +324,7 @@ class HeatingController:
         self._boiler_at: datetime | None = None
         self._boiler_error: str | None = None
         self._unsub: Callable[[], None] | None = None
+        self._unsub_stop: Callable[[], None] | None = None
         self._lock = asyncio.Lock()
         self._sent: list[datetime] = []  # eigene Befehle der letzten Stunde
         self._bootstrapped = False  # schon einmal aus der Historie gelernt
@@ -378,6 +379,7 @@ class HeatingController:
             except (KeyError, TypeError, ValueError):
                 self.calibration = None
         self._unsub = async_track_time_interval(self.hass, self._async_tick, CONTROL_INTERVAL)
+        self._unsub_stop = self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._async_on_shutdown)
         self._relearn = self._bootstrapped and self.learner.model_version < MODEL_VERSION
         if not self._bootstrapped or self._relearn:
             # Beim ersten Start aus der Historie lernen; bis dahin nicht live messen,
@@ -403,6 +405,17 @@ class HeatingController:
         if self._unsub_bootstrap:
             self._unsub_bootstrap()
             self._unsub_bootstrap = None
+        if self._unsub_stop:
+            self._unsub_stop()
+            self._unsub_stop = None
+        await self._async_save_all()
+
+    async def _async_on_shutdown(self, _event: Event) -> None:
+        """Home Assistant faehrt herunter (Eintraege werden dabei nicht entladen)."""
+        self._unsub_stop = None
+        await self._async_save_all()
+
+    async def _async_save_all(self) -> None:
         await self._store.async_save(self._data_to_store())
         await self._async_save_archive(force=True)
 

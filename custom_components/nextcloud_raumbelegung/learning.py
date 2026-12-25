@@ -47,7 +47,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 import math
 from typing import Any
 
@@ -84,6 +84,11 @@ VALVE_CLOSED = 0.03
 # Schwellen fuer "offen" gelten relativ zur Hoechstoeffnung des Raums (Kennlinie):
 # die Homematic-Thermostate oeffnen je nach Heizkoerper nur bis 50..90 %.
 VALVE_OPEN = 0.7
+# Groesste Luecke zwischen zwei Messpunkten, die eine Ruhezeit nicht unterbricht:
+# 5 min ausgefallen, dazu 5 min Messraster und 2 min Anlauf. So kurz kann kein
+# Raum nennenswert aufgeheizt haben.
+QUIET_GAP = timedelta(minutes=12)
+QUIET_LOOKBACK = timedelta(hours=24)  # so weit wird die Ruhezeit hoechstens zurueckverfolgt
 VALVE_MIN_GAIN = 0.1  # darunter ist der Gewinn je Ventiloeffnung zu unsicher
 CURVE_SETTLE = timedelta(minutes=10)  # nach einer Sollwertaenderung erst so lange warten
 CURVE_RISE = 1.0  # K: Sollwertsprung, ab dem ein Aufheizvorgang beginnt
@@ -272,6 +277,7 @@ class Learner:
         # Ein neuer Lerner rechnet schon nach dem aktuellen Modell
         self.model_version: int = data.get("model_version", 0) if data else MODEL_VERSION
         self._quiet_since: datetime | None = None  # seit wann kein Raum aufheizt (Ventile < VALVE_OPEN)
+        self._quiet_at: datetime | None = None  # letzter Messpunkt dazu
         # Fuehlerwechsel je Raum: Zeit (Sekunden) des letzten Wechsels und fuer
         # welchen Wechsel die Einzelschaetzungen schon neu begonnen haben
         self.sensor_changes: dict[str, float] = dict(data.get("sensor_changes") or {})
@@ -299,6 +305,7 @@ class Learner:
         archive.merge(self.archive.rows())
         archive.trim(ARCHIVE_DAYS)
         self.archive = archive
+        self._restore_quiet()
 
     # ------------------------------------------------------------ Parameter
 
@@ -470,6 +477,32 @@ class Learner:
         del stats.ratios[:-30]
         stats.cycles += 1
 
+    def _restore_quiet(self) -> None:
+        """Ruhezeit nach einem Neustart aus den gespeicherten Messpunkten fortfuehren.
+
+        Rueckwaerts bis zum letzten Aufheizen oder bis zu einer Luecke ueber QUIET_GAP.
+        Messpunkte ohne Ventilwerte (kurz nach dem Start) zaehlen wie fehlende.
+        Ob die Luecke bis jetzt kurz genug ist, prueft der naechste Messpunkt (add_sample).
+        """
+        last = self.archive.last
+        if self._quiet_at is not None or last is None:
+            return
+        tops: dict[str, float] = {}
+        since = newest = None
+        for row in reversed(self.archive.rows(last - QUIET_LOOKBACK.total_seconds())):
+            valves = {name: values[1] for name, values in row["r"].items()}
+            if not valves or any(v is None for v in valves.values()):
+                continue
+            if since is not None and since - row["t"] > QUIET_GAP.total_seconds():
+                break
+            if any(v >= VALVE_OPEN * tops.setdefault(n, top_opening(self.curve(n))) for n, v in valves.items()):
+                break
+            since = row["t"]
+            newest = newest or since
+        if since is not None:
+            self._quiet_since = datetime.fromtimestamp(since, UTC)
+            self._quiet_at = datetime.fromtimestamp(newest, UTC)
+
     def quiet_for(self, now: datetime) -> timedelta:
         """Wie lange schon kein Raum aufheizt (0, solange einer aufheizt).
 
@@ -558,6 +591,9 @@ class Learner:
         self._outside.append((now, outside, buffer_fraction))
         rooms = {name: self._sensor_sample(name, sample) for name, sample in rooms.items()}
         tops = {name: top_opening(self.curve(name)) for name in rooms}
+        if self._quiet_at is not None and now - self._quiet_at > QUIET_GAP:
+            self._quiet_since = None  # zu lange nicht gemessen: dazwischen koennte geheizt worden sein
+        self._quiet_at = now
         if all((sample.valve or 0.0) < VALVE_OPEN * tops[name] for name, sample in rooms.items()):
             self._quiet_since = self._quiet_since or now
         else:
