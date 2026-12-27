@@ -12,7 +12,7 @@ timedelta=g["timedelta"]; failed=[]
 def check(name,ok,info=""):
     print("ok  " if ok else "FEHLER",name,info)
     if not ok: failed.append(name)
-async def start(hours,events=(),target=90.0):
+async def start(hours,events=(),target=90.0,until=None):
     """Neuer Regler; Ziel 90 °C ist unerreichbar, der Lauf endet also nie von selbst."""
     stubs.NOW[0]=g["datetime"](2026,11,18,12,0,tzinfo=g["timezone"].utc)
     stubs.Store.DATA.clear(); stubs.NOTES.clear()
@@ -22,7 +22,7 @@ async def start(hours,events=(),target=90.0):
     c=g["c"]=ctl.HeatingController(hass,g["Entry"](),rt); stubs.CALL_LATER.clear(); await c.async_start()
     for cb in list(stubs.CALL_LATER): await cb(stubs.NOW[0])
     rt.settings[(None,"automatic")]=0.0
-    await c.async_start_calibration(["Saal"],target,None,hours)
+    await c.async_start_calibration(["Saal"],target,None,hours,None if until is None else now+timedelta(hours=until))
     return c
 async def run(c,hours):
     for _ in range(int(hours*60)):
@@ -44,5 +44,22 @@ async def main():
     check("weicht dem naechsten Termin",c.calibration is None and "Termin" in note and 0<left<=13,f"{left:.1f} h vorher")
     c=await start(None,target=17.0); note=await run(c,20)
     check("endet bei erreichtem Ziel",c.calibration is None and "beendet" in note)
+async def main_until():
+    """Spaetestes Ende als Uhrzeit."""
+    c=await start(None,until=5.0)
+    check("Endzeit ueberlebt Speichern",ctl.Calibration.from_dict(c.calibration.to_dict()).until==c.calibration.until)
+    old=c.calibration.to_dict(); del old["until"]
+    check("gespeicherter Lauf ohne Endzeit lesbar",ctl.Calibration.from_dict(old).until is None)
+    begin=stubs.NOW[0]; note=await run(c,10)
+    check("endet zur Uhrzeit",c.calibration is None and "spätestes Ende" in note and stubs.NOW[0]-begin<=timedelta(hours=5,minutes=2),note[:70])
+    c=await start(2.0,until=9.0); note=await run(c,12)
+    check("Laufzeit zuerst",c.calibration is None and "Zeit überschritten" in note)
+    c=await start(None,until=1.0); note=await run(c,3)
+    check("endet auch beim Warten auf Ruhe",c.calibration is None and "spätestes Ende" in note)
+    try: await start(None,until=-1.0); check("Vergangenheit abgelehnt",False)
+    except Exception as err: check("Vergangenheit abgelehnt","Vergangenheit" in str(err),str(err)[:80])
+    try: c=await start(None,[30],until=6.0); check("Termin weit nach der Endzeit erlaubt",c.calibration is not None)
+    except Exception as err: check("Termin weit nach der Endzeit erlaubt",False,str(err)[:80])
 asyncio.run(main())
+asyncio.run(main_until())
 sys.exit(1 if failed else 0)

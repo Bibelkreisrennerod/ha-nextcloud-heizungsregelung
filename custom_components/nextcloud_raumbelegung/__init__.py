@@ -2,22 +2,28 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+from pathlib import Path
 import re
+from typing import Any
 
 import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.helpers.service import async_set_service_schema
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
+from homeassistant.util.yaml import load_yaml_dict
 
 from .const import DOMAIN, REMOVED_SETTINGS
-from .controller import HeatingController
+from .controller import HeatingController, signal_status
 from .coordinator import RoomCoordinator, RuntimeData
 
 PLATFORMS = [Platform.NUMBER, Platform.SWITCH, Platform.BINARY_SENSOR, Platform.SENSOR]
@@ -50,8 +56,27 @@ CALIBRATE_SCHEMA = vol.Schema(
         vol.Optional("zieltemperatur"): vol.All(vol.Coerce(float), vol.Range(min=15, max=25)),
         vol.Optional("andere_raeume"): vol.All(vol.Coerce(float), vol.Range(min=5, max=20)),
         vol.Optional("hoechstens_stunden"): vol.All(vol.Coerce(float), vol.Range(min=1, max=72)),
+        vol.Optional("spaetestens"): cv.datetime,
     }
 )
+
+
+def _aware(moment: datetime | None) -> datetime | None:
+    """Uhrzeit aus dem Formular (ohne Zeitzone) als Ortszeit verstehen."""
+    if moment is None or moment.tzinfo:
+        return moment
+    return moment.replace(tzinfo=dt_util.get_default_time_zone())
+
+
+def calibrate_form(fields: dict[str, Any], rooms: list[str]) -> dict[str, Any]:
+    """Formular des Kalibrierlaufs: Raeume zum Ankreuzen statt Textfeld.
+
+    services.yaml ist fest und kennt die Raeume nicht; ohne Raeume bleibt sie gueltig.
+    """
+    if not rooms:
+        return {"fields": fields}
+    choice = {"select": {"options": rooms, "multiple": True, "mode": "list"}}
+    return {"fields": {**fields, "raeume": {**fields["raeume"], "selector": choice}}}
 
 
 def _controller(hass: HomeAssistant) -> HeatingController:
@@ -70,6 +95,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             call.data.get("zieltemperatur"),
             call.data.get("andere_raeume"),
             call.data.get("hoechstens_stunden"),
+            _aware(call.data.get("spaetestens")),
         )
 
     async def calibrate_stop(call: ServiceCall) -> None:
@@ -88,9 +114,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     hass.services.async_register(DOMAIN, SERVICE_COMPARE, compare)
 
     async def offset_log(call: ServiceCall) -> None:
-        local = dt_util.get_default_time_zone()
         entries = [
-            (item["ab"] if item["ab"].tzinfo else item["ab"].replace(tzinfo=local), item["offset"])
+            (_aware(item["ab"]), item["offset"])
             for item in call.data["verlauf"]
         ]
         _controller(hass).set_offset_log(call.data["raum"], entries)
@@ -119,6 +144,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     controller = HeatingController(hass, entry, runtime)
     await controller.async_start()
     runtime.controller = controller
+    services = await hass.async_add_executor_job(load_yaml_dict, str(Path(__file__).parent / "services.yaml"))
+    shown: list[str] | None = None
+
+    @callback
+    def update_form() -> None:
+        nonlocal shown
+        rooms = controller.calibration_rooms()
+        if rooms != shown:
+            shown = rooms
+            async_set_service_schema(
+                hass, DOMAIN, SERVICE_CALIBRATE, calibrate_form(services[SERVICE_CALIBRATE]["fields"], rooms)
+            )
+
+    update_form()
+    entry.async_on_unload(async_dispatcher_connect(hass, signal_status(entry), update_form))
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     return True
 

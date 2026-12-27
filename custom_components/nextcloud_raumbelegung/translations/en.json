@@ -196,7 +196,7 @@
       "fields": {
         "raeume": {
           "name": "Rooms",
-          "description": "Room names as in Nextcloud, e.g. Saal."
+          "description": "These rooms are heated."
         },
         "zieltemperatur": {
           "name": "Target temperature",
@@ -207,8 +207,12 @@
           "description": "Setpoint of all other rooms during the run. Default: setback minus 4 K."
         },
         "hoechstens_stunden": {
-          "name": "Maximum hours",
-          "description": "Abort after this time. Empty: no time limit, the run ends when all rooms have reached the target, or in time for the next event."
+          "name": "Heat for at most",
+          "description": "Abort after this duration, counted from when heating starts. If empty, there is no time limit: the run ends when all rooms have reached the target, or in time for the next event."
+        },
+        "spaetestens": {
+          "name": "End no later than",
+          "description": "Abort at this time, even if the run is still waiting for the rest period. If a duration is set too, whichever comes first applies."
         }
       }
     },

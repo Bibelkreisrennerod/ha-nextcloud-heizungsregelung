@@ -228,6 +228,10 @@ class RoomState:
     status: dict[str, Any] = field(default_factory=dict)
 
 
+def _clock(moment: datetime) -> str:
+    return dt_util.as_local(moment).strftime("%d.%m. %H:%M")
+
+
 @dataclass
 class Calibration:
     """Ein angeforderter Kalibrierlauf."""
@@ -239,6 +243,7 @@ class Calibration:
     requested: datetime
     started: datetime | None = None
     reached: dict[str, datetime] = field(default_factory=dict)
+    until: datetime | None = None  # spaetestes Ende (Uhrzeit mit Datum), auch waehrend des Wartens
 
     @property
     def running(self) -> bool:
@@ -253,6 +258,7 @@ class Calibration:
             "requested": self.requested.isoformat(),
             "started": self.started.isoformat() if self.started else None,
             "reached": {room: at.isoformat() for room, at in self.reached.items()},
+            "until": self.until.isoformat() if self.until else None,
         }
 
     @classmethod
@@ -268,6 +274,7 @@ class Calibration:
             requested=parse(data["requested"]),
             started=parse(data.get("started")),
             reached={room: parse(at) for room, at in (data.get("reached") or {}).items()},
+            until=parse(data.get("until")),
         )
 
     def describe(self) -> dict[str, Any]:
@@ -276,6 +283,7 @@ class Calibration:
             "ziel": self.target,
             "andere_raeume": self.others,
             "hoechstens_stunden": self.hours,
+            "spaetestens": _local(self.until),
             "angefordert": _local(self.requested),
             "gestartet": _local(self.started),
             "erreicht": {room: _local(at) for room, at in self.reached.items()},
@@ -587,8 +595,18 @@ class HeatingController:
     def _calibration_rooms(self) -> list[str]:
         return self.calibration.rooms if self.calibration else []
 
+    def calibration_rooms(self) -> list[str]:
+        """Raeume, die fuer einen Kalibrierlauf waehlbar sind (mit Thermostat)."""
+        data = self.runtime.coordinator.data
+        return [room for room in (data.rooms if data else []) if self._climates(room)[0]]
+
     async def async_start_calibration(
-        self, rooms: list[str], target: float | None, others: float | None, hours: float | None
+        self,
+        rooms: list[str],
+        target: float | None,
+        others: float | None,
+        hours: float | None,
+        until: datetime | None = None,
     ) -> None:
         """Kalibrierlauf anfordern; er beginnt, sobald seit 90 Minuten kein Raum heizt."""
         data = self.runtime.coordinator.data
@@ -602,6 +620,10 @@ class HeatingController:
         if missing:
             raise HomeAssistantError(f"Ohne Thermostat: {', '.join(missing)}")
         now = dt_util.utcnow()
+        if until is not None and until <= now:
+            raise HomeAssistantError(
+                f"Das späteste Ende ({dt_util.as_local(until).strftime('%d.%m.%Y %H:%M')}) liegt in der Vergangenheit."
+            )
         setback = self.setting(None, "setback")
         others = others if others is not None else setback - CALIBRATION_OTHERS_DROP
         # Ohne Zeitgrenze ist das Ende offen; frei sein muss mindestens die uebliche
@@ -613,7 +635,8 @@ class HeatingController:
         # Startpunkt: die anderen Raeume kuehlen waehrend des Laufs Richtung
         # "andere_raeume", in einigen Stunden aber selten mehr als 2 K unter die Absenkung
         follow = self._calibration_followup(known, max(others, setback - 2.0), now)
-        horizon = now + CALIBRATION_WAIT + timedelta(hours=(hours or CALIBRATION_FREE_HOURS) + 1) + follow
+        end = now + CALIBRATION_WAIT + timedelta(hours=(hours or CALIBRATION_FREE_HOURS) + 1)
+        horizon = (end if until is None else min(end, until)) + follow
         if not self.runtime.coordinator.calendar_usable:
             self._notify(
                 "calibration_calendar",
@@ -640,6 +663,7 @@ class HeatingController:
             others=others,
             hours=hours,
             requested=now,
+            until=until,
         )
         self._force_plan = True
         _LOGGER.info("Kalibrierlauf angefordert: %s", self.calibration.describe())
@@ -723,8 +747,12 @@ class HeatingController:
         calibration = self.calibration
         if calibration is None:
             return
+        over = calibration.until is not None and now >= calibration.until
+        ended = f"abgebrochen (spätestes Ende {_clock(calibration.until)} erreicht)" if over else ""
         if not calibration.running:
-            if self.learner.quiet_for(now) >= CALIBRATION_REST:
+            if over:
+                self.hass.async_create_task(self.async_stop_calibration(ended))
+            elif self.learner.quiet_for(now) >= CALIBRATION_REST:
                 calibration.started = now
                 self._save()
                 _LOGGER.info("Kalibrierlauf gestartet")
@@ -738,11 +766,14 @@ class HeatingController:
                 self._save()
         if len(calibration.reached) == len(calibration.rooms):
             self.hass.async_create_task(self.async_stop_calibration("beendet"))
+        elif over:
+            self.hass.async_create_task(self.async_stop_calibration(ended))
         elif calibration.hours is not None and now - calibration.started > timedelta(hours=calibration.hours):
             self.hass.async_create_task(self.async_stop_calibration("abgebrochen (Zeit überschritten)"))
         elif (event := self._calibration_blocked_by(now)) is not None:
-            start = dt_util.as_local(event.start).strftime("%d.%m. %H:%M")
-            self.hass.async_create_task(self.async_stop_calibration(f"abgebrochen (nächster Termin {start})"))
+            self.hass.async_create_task(
+                self.async_stop_calibration(f"abgebrochen (nächster Termin {_clock(event.start)})")
+            )
 
     # ---------------------------------------------------------- Fuehlerwechsel
 
