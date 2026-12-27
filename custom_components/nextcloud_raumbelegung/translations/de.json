@@ -200,7 +200,7 @@
       "fields": {
         "raeume": {
           "name": "Räume",
-          "description": "Namen der Räume wie in Nextcloud, z. B. Saal."
+          "description": "Diese Räume werden aufgeheizt."
         },
         "zieltemperatur": {
           "name": "Zieltemperatur",
@@ -211,8 +211,12 @@
           "description": "Sollwert der übrigen Räume während des Laufs. Standard: Absenktemperatur minus 4 K."
         },
         "hoechstens_stunden": {
-          "name": "Höchstens Stunden",
-          "description": "Abbruch nach dieser Zeit. Leer: keine Zeitgrenze, der Lauf endet, wenn alle Räume das Ziel erreicht haben, oder rechtzeitig vor dem nächsten Termin."
+          "name": "Höchstens so lange heizen",
+          "description": "Abbruch nach dieser Laufzeit, gezählt ab Beginn des Aufheizens. Ohne Angabe keine Zeitgrenze: Der Lauf endet, wenn alle Räume das Ziel erreicht haben, oder rechtzeitig vor dem nächsten Termin."
+        },
+        "spaetestens": {
+          "name": "Spätestens beenden um",
+          "description": "Abbruch zu diesem Zeitpunkt, auch wenn der Lauf noch auf Ruhe wartet. Zusammen mit der Laufzeit gilt, was zuerst eintritt."
         }
       }
     },

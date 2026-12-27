@@ -22,6 +22,10 @@ kalibrierlauf:
           max: 20
           step: 0.5
           unit_of_measurement: "°C"
+    spaetestens:
+      example: "2026-12-27 18:00:00"
+      selector:
+        datetime:
     hoechstens_stunden:
       example: 24
       selector:
