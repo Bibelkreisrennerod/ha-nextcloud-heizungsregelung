@@ -15,7 +15,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from .const import CONF_STOKERCLOUD
-from .entity import StatusEntity, add_room_entities, boiler_device_info
+from .entity import StatusEntity, add_room_entities, boiler_device_info, checked_on
 from .physics import CURVE_DEV
 
 PROTOCOL_ROWS = 20
@@ -371,6 +371,8 @@ class PredictionErrorSensor(StatusEntity, SensorEntity):
             "fehler_beim_heizen": round(heat, 2) if heat is not None else None,
             "fenster_ohne_heizen": status.get("err_idle_n"),
             "fenster_beim_heizen": status.get("err_heat_n"),
+            "geprueft_ohne_heizen": checked_on(status.get("err_idle_unseen")),
+            "geprueft_beim_heizen": checked_on(status.get("err_heat_unseen")),
         }
 
 
@@ -648,6 +650,7 @@ class ModelFitSensor(StatusEntity, SensorEntity):
             "archiv_tage": fit.get("archiv_tage"),
             "archiv_messpunkte": fit.get("archiv_messpunkte"),
             "fenstervergleich": fit.get("fenstervergleich"),
+            "fehler_an_unbekannten_stunden": fit.get("unbekannte_stunden"),
             "pufferreserve_unsicherheit_prozent": fit.get("e_buf_spread"),
             "raeume": fit.get("rooms"),
             "grenzen": fit.get("grenzen"),

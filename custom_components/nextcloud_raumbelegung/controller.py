@@ -1416,13 +1416,16 @@ class HeatingController:
             plant = PlantParams(p_max_kw=self._boiler_nominal_kw())
             prior = {room: PRIOR_PREHEAT_MIN for room in learner.rooms}
             data = learner.prepare_fit(now, plant, prior, self.room_groups(), days=self._fit_window())
+            # Zuerst: wie gut hat das bisherige Modell die Stunden seither vorhergesagt?
+            check = learner.prepare_unseen(now, plant, prior, self.room_groups(), days=self._fit_window())
+            unseen = await self.hass.async_add_executor_job(learner.run_unseen, check)
             # Testlaeufe fuer die kaelteste Stunde der naechsten 24 h bewerten
             ahead = [v for t, v in self._forecast if now <= t <= now + timedelta(hours=24)]
             cold = min(ahead) if ahead else outside
             state = await self.hass.async_add_executor_job(learner.run_fit, data, now, plant, cold)
             if state is None or learner is not self.learner:
                 return
-            learner.apply_fit(state)
+            learner.apply_fit(state, unseen)
             self._force_plan = True
             self._save()
             _LOGGER.info(
@@ -2175,6 +2178,8 @@ class HeatingController:
             "err_heat": stats.err_heat,
             "err_idle_n": stats.err_idle_n,
             "err_heat_n": stats.err_heat_n,
+            "err_idle_unseen": stats.err_idle_unseen,
+            "err_heat_unseen": stats.err_heat_unseen,
             "boiler_kw": plant.p_max_kw,
             "safety": self.learner.safety(room),
             "cool_windows": stats.cool_windows,
@@ -2259,6 +2264,11 @@ class HeatingController:
             "archiv_tage": round(self.learner.archive.days(), 1),
             "archiv_messpunkte": len(self.learner.archive),
             "fenstervergleich": self._compare_summary(),
+            "unbekannte_stunden": {
+                "heizen_k": self.learner.unseen_error(None, "heat")[0],
+                "ohne_heizen_k": self.learner.unseen_error(None, "idle")[0],
+                "pruefungen": len(self.learner.unseen),
+            },
             "residuals": fit.get("residuals"),
             "iterations": fit.get("iterations"),
             "e_buf_spread": percent("|e_buf"),

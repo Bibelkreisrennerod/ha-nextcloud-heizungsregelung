@@ -18,6 +18,7 @@ lernen.
 | `test_sensor_change.py` | Fühlerwechsel (etwa 3 min): Heizkörperfühler zeigt beim Heizen bis 8 K mehr, dann Wandthermostat und ein Testlauf; Erkennen, Offset je Fühler, Aufheizdauer (21.12.2026: wahr 180 min, getrennt 180, gemischt 100); Rückgabewert 1 bei Fehlern |
 | `test_walls.py` | Zwei Wärmespeicher (Luft, Wände) und gemessener Puffer: Anpassung findet die wahren Werte, Archiv alt/neu, Nachtragen der Pufferwerte; Rückgabewert 1 bei Fehlern |
 | `test_radiators.py` | Heizkörper als Speicher, Fühler am Heizkörper (Werte aus den Messungen vom 18.–28.12.2026): Vorhersagefehler, Aufheizdauer, Mehranzeige der Fühler, derselbe Testlauf lohnt beim Wiederholen weniger (etwa 2 min); Rückgabewert 1 bei Fehlern |
+| `test_unseen.py` | Vorhersagefehler an unbekannten Stunden: Startwert ohne die letzten 3 Tage, danach die Stunden seit der letzten Anpassung, 14-Tage-Mittel, Rückfall auf die Lerndaten, Speichern, Fühlerwechsel (etwa 1 min); Rückgabewert 1 bei Fehlern |
 | `test_problems.py` | Störungen: Kalender weg, Thermostat weg, Befehle schlagen fehl oder hängen, Sollwert nicht übernommen, Rückgabe wird nachgeholt, Fehler in Raum oder Takt; Rückgabewert 1 bei Fehlern |
 | `test_stokercloud.py` | Auswertung einer StokerCloud-Antwort wie vom Kessel der Gemeinde: Kesseltemperatur, Warmwasser-Ist (nicht die Schaltdifferenz), Leistung in kW und Prozent der Nennleistung |
 

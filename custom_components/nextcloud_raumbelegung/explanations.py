@@ -61,9 +61,10 @@ EXPLANATIONS: dict[str, str] = {
         "Wasser und Stahl); beim Öffnen wird er viel schneller warm."
     ),
     "prediction_error": (
-        "Bei jeder Modellanpassung (alle 12 h, über die letzten 10 Tage) rechnet die Steuerung alle 30 "
-        "bis 60 min 2 Stunden voraus, mit den gemessenen Ventilstellungen, Nachbarräumen und Kesselleistung, "
-        "und vergleicht mit der Messung. Angezeigt ist nur der mittlere Fehler in K beim Heizen; der Fehler "
+        "Vor jeder Modellanpassung (alle 12 h) sagt das bisherige Modell die Stunden seit der letzten Anpassung "
+        "voraus, die es noch nicht kennt: alle 30 min 2 Stunden weit, mit den gemessenen Ventilstellungen, "
+        "Nachbarräumen und Kesselleistung. Angezeigt ist der Fehler im Mittel der letzten 14 Tage. Gibt es davon "
+        "noch zu wenige, gilt der Fehler an den Lerndaten (Attribute „geprueft_…“), der günstiger ausfällt. Angezeigt ist nur der mittlere Fehler in K beim Heizen; der Fehler "
         "ohne Heizen steht in den Attributen. Für „kalibriert“ zählen beide: unter 0,5 K ohne und unter "
         "0,75 K mit Heizen, nach mindestens 24 Vorhersagen ohne und 6 mit Heizen. Ein Raum kann deshalb mit "
         "0,56 K hier nicht kalibriert sein (Fehler ohne Heizen zu groß) und ein anderer mit 0,73 K schon."
@@ -71,7 +72,7 @@ EXPLANATIONS: dict[str, str] = {
     "calibrated": (
         "An, wenn das Modell den Raum 2 Stunden voraus genau genug trifft, und zwar beides: im Mittel unter "
         "0,5 K ohne Heizen und unter 0,75 K beim Heizen (etwa 10 bis 15 min Zeitfehler), aus mindestens 24 "
-        "bzw. 6 Vorhersagen der letzten Anpassung. Das Attribut „fehlt_noch“ nennt, welche Bedingung nicht "
+        "bzw. 6 Vorhersagen für Stunden, die es noch nicht kannte (siehe Vorhersagefehler). Das Attribut „fehlt_noch“ nennt, welche Bedingung nicht "
         "erfüllt ist. Solange nicht kalibriert, plant die Steuerung vorsichtiger."
     ),
     # Anlage

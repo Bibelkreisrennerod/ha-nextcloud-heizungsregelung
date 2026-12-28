@@ -131,6 +131,7 @@ FIT_WINDOW_DAYS = 30  # Fenster der gemeinsamen Anpassung (Einstellung "Anpassun
 COMPARE_WINDOWS = (7, 14, 30, 60, 90)  # Fenstervergleich: diese Laengen in Tagen
 COMPARE_TEST_DAYS = 3  # ... gepruefte an den letzten so vielen Tagen, die keines der Fenster enthaelt
 COMPARE_EVERY = timedelta(days=7)
+UNSEEN_DAYS = 14  # Vorhersagefehler: Mittel ueber die Pruefungen der letzten so vielen Tage
 WALL_DAYS = 5  # so lange wirkt der Verlauf in den Waenden nach (Zeitkonstante bis etwa 2 Tage)
 COMPARE_MIN_DAYS = COMPARE_WINDOWS[0] + COMPARE_TEST_DAYS
 Z_95 = 1.65  # einseitiges 95-%-Quantil der Normalverteilung
@@ -201,6 +202,9 @@ class RoomStats:
     err_idle_n: int = 0
     err_heat: float | None = None  # ... mit Heizen
     err_heat_n: int = 0
+    # Fehler an Stunden gemessen, die das Modell noch nicht kannte (sonst an den Lerndaten)
+    err_idle_unseen: bool = False
+    err_heat_unseen: bool = False
     # Ventilkennlinie: gewichtete Summen der Ventilstellung je Stuetzstelle CURVE_DEV
     cv: list[float] = field(default_factory=lambda: [0.0] * len(CURVE_DEV))
     cw: list[float] = field(default_factory=lambda: [0.0] * len(CURVE_DEV))
@@ -300,6 +304,8 @@ class Learner:
         self.archive.merge(legacy)
         self.fit_state: dict[str, Any] | None = data.get("fit")
         self.compare_state: dict[str, Any] | None = data.get("compare")
+        # Pruefungen an unbekannten Stunden (ab 0.10): [{"t": Ende, "check": {Raum: Fehler}}]
+        self.unseen: list[dict[str, Any]] = list(data.get("unseen") or [])
         # Ein neuer Lerner rechnet schon nach dem aktuellen Modell
         self.model_version: int = data.get("model_version", 0) if data else MODEL_VERSION
         self._quiet_since: datetime | None = None  # seit wann kein Raum aufheizt (Ventile < VALVE_OPEN)
@@ -320,6 +326,7 @@ class Learner:
             "flow_version": FLOW_VERSION,
             "fit": self.fit_state,
             "compare": self.compare_state,
+            "unseen": self.unseen,
             "model_version": self.model_version,
             "sensor_changes": self.sensor_changes,
             "sensor_applied": self.sensor_applied,
@@ -558,6 +565,10 @@ class Learner:
             fit[key] = {k: v for k, v in (fit.get(key) or {}).items() if k != room}
         fit["time"] = 0  # bald neu anpassen
         self.fit_state = fit
+        # Pruefungen am alten Fuehler sagen nichts ueber den neuen
+        self.unseen = [
+            {**item, "check": {k: v for k, v in item["check"].items() if k != room}} for item in self.unseen
+        ]
 
     def _sensor_sample(self, name: str, sample: RoomSample) -> RoomSample:
         """Beim ersten Messpunkt nach einem Wechsel die Einzelschaetzungen neu beginnen
@@ -774,6 +785,61 @@ class Learner:
             },
         )
 
+    def prepare_unseen(
+        self,
+        now: datetime,
+        plant_base: PlantParams,
+        prior_minutes: dict[str, float],
+        groups: dict[str, str] | None = None,
+        days: float = FIT_WINDOW_DAYS,
+    ) -> dict[str, Any] | None:
+        """Eingaben fuer die Pruefung an Stunden, die das Modell noch nicht kannte.
+
+        Normal: die bisherigen Werte an den Messpunkten seit der letzten Anpassung. Gibt es noch
+        keine Pruefung (neues Modell), einmal eine eigene Anpassung ohne die letzten
+        COMPARE_TEST_DAYS Tage, geprueft an diesen.
+        """
+        first, last = self.archive.first, self.archive.last
+        if first is None or last is None:
+            return None
+        fit = self.fit_state or {}
+        if self.unseen:
+            if not fit.get("values") or fit.get("end") is None or last - fit["end"] < 2 * 3600:
+                return None
+            since, source = fit["end"] + 1, {"values": {_name(k): v for k, v in fit["values"].items()}}
+        else:
+            since = last - COMPARE_TEST_DAYS * 86400
+            if (since - first) / 86400 < COMPARE_WINDOWS[0] - 0.5:
+                return None
+            source = {"fit": self.prepare_fit(now, plant_base, prior_minutes, groups, days=days, until=since)}
+        test = self.prepare_fit(
+            now, plant_base, prior_minutes, groups, days=(last - since) / 86400 + WALL_DAYS, until=last + 1
+        )
+        return {**source, "test": test, "since": since, "until": last}
+
+    def run_unseen(self, data: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Pruefung rechnen (ohne den Learner zu veraendern); Ergebnis fuer apply_fit."""
+        if data is None:
+            return None
+        values = data.get("values")
+        if values is None:
+            fitted = estimation.fit(data["fit"])
+            if fitted is None:
+                return None
+            values = fitted.values
+        return {"t": data["until"], "check": estimation.evaluate(data["test"], values, data["since"])}
+
+    def unseen_error(self, room: str | None, kind: str) -> tuple[float | None, int]:
+        """Mittlerer Fehler ("idle" oder "heat") an unbekannten Stunden und Zahl der Vorhersagen;
+        room None = alle Raeume zusammen."""
+        total, count = 0.0, 0
+        for item in self.unseen:
+            for name, check in item["check"].items():
+                if room in (None, name) and check.get(kind) is not None:
+                    total += check[kind] * check[f"{kind}_n"]
+                    count += check[f"{kind}_n"]
+        return (round(total / count, 3) if count else None), count
+
     def _sensor_methods(self, data: estimation.FitInput) -> dict[str, dict[str, Any]]:
         """Je Raum mit Fuehlerwechsel im Fenster: wie die alten Messwerte zaehlen.
 
@@ -925,17 +991,27 @@ class Learner:
             "bestes_fenster_tage": best["tage"] if best else None,
         }
 
-    def apply_fit(self, state: dict[str, Any]) -> None:
-        """Ergebnis uebernehmen.
+    def apply_fit(self, state: dict[str, Any], unseen: dict[str, Any] | None = None) -> None:
+        """Ergebnis uebernehmen, dazu die Pruefung an unbekannten Stunden (run_unseen).
 
         Die Messpunkte bleiben im Archiv: die naechste Anpassung rechnet
         wieder ueber das ganze Fenster.
         """
         self.fit_state = state
+        if unseen is not None:
+            self.unseen = [x for x in self.unseen if x["t"] > unseen["t"] - UNSEEN_DAYS * 86400] + [unseen]
         for room, check in (state.get("check") or {}).items():
             stats = self.room_stats(room)
-            stats.err_idle, stats.err_idle_n = check.get("idle"), check.get("idle_n", 0)
-            stats.err_heat, stats.err_heat_n = check.get("heat"), check.get("heat_n", 0)
+            for kind, needed in (("idle", CALIBRATED_IDLE), ("heat", CALIBRATED_HEAT)):
+                # Was zaehlt, ist der Fehler an Stunden, die das Modell nicht kannte; solange es
+                # davon zu wenige gibt, der (guenstigere) an den Lerndaten
+                error, count = self.unseen_error(room, kind)
+                known = count < needed
+                if known:
+                    error, count = check.get(kind), check.get(f"{kind}_n", 0)
+                setattr(stats, f"err_{kind}", error)
+                setattr(stats, f"err_{kind}_n", count)
+                setattr(stats, f"err_{kind}_unseen", not known)
 
     def _curve_sample(self, name: str, stats: RoomStats, sample: RoomSample, now: datetime) -> None:
         """Ventilstellung zur Abweichung Soll minus Ist in die Kennlinie eintragen.

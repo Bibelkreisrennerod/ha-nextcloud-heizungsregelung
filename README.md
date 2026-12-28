@@ -94,6 +94,13 @@ Nextcloud direkt ab.
     (in jedem Raum besser), ohne Heizen 0,42 → 0,32 K. Nebenraum (klein) (0,86 K),
     Sonntagsschulraum (0,80 K) und Vorraum Küche 2 (1,21 K) liegen beim Heizen noch
     über der Grenze von 0,75 K.
+  - **Ehrlicher Vorhersagefehler:** Vor jeder Anpassung (alle 12 h) sagt das
+    bisherige Modell die Stunden seit der letzten voraus, die es noch nicht kennt.
+    Angezeigt wird das Mittel der letzten 14 Tage je Raum, danach richtet sich auch
+    „kalibriert“. Bis 0.9.4 kam der Fehler aus denselben Tagen wie das Gelernte und
+    war zu günstig. Startwert nach dem Update: eine eigene Anpassung ohne die
+    letzten 3 Tage, geprüft an diesen. Gibt es für einen Raum noch zu wenige
+    unbekannte Stunden, gilt der alte Wert (Attribut `geprueft_beim_heizen`).
   - **Empfohlener Testlauf:** Ein simulierter Lauf wird jetzt ausgewertet wie ein
     gemessener. Wiederholungen sahen vorher viel lohnender aus, als sie waren;
     Läufe, die laut Modell nach 24 h nicht alle Räume warm haben, stehen am Ende.
