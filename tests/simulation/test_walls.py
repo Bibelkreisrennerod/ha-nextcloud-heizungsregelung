@@ -25,7 +25,7 @@ d = [(1.3, 0.4), (0.3, 0.0), (0.2, 0.6)]
 lack = P.shortage(d, 0.8)
 check("Mangel erhaelt die Energie", abs(sum(x * (1 - (1 - m) * lack) for x, m in d) - 0.8 * 1.8) < 1e-9)
 check("ohne m gleichmaessig", abs(P.shortage([(1.3, 0.0), (0.3, 0.0)], 0.7) - 0.3) < 1e-9)
-check("Speicherfuehler", [P.tank_level(x) for x in (62, 55, 41.5, 28, 20, None)] == [1.0, 1.0, 0.5, 0.0, 0.0, None])
+check("Speicherfuehler", [P.tank_level(x) for x in (62, 60, 47.5, 35, 20, None)] == [1.0, 1.0, 0.5, 0.0, 0.0, None])
 
 for room, (c, r, m) in {
     "Saal": (0.12, 0.15, 0.4), NG: (0.23, 0.17, 0.1), "Nebenraum (klein)": (0.17, 0.1, 0.1),

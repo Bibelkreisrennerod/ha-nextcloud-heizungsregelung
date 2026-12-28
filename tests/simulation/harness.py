@@ -47,26 +47,29 @@ class World:
         s.integral={r:0.0 for r in ROOMS}
         s.offset={r:0.0 for r in ROOMS}  # Temperatur-Offset am Thermostat: verschiebt Anzeige und Regelung
         s.bias={r:0.0 for r in ROOMS}  # Fuehler misst so viel zu warm (z. B. nah am Heizkoerper); der Offset gleicht das aus
-        s.delays={r:P.Delay(TRUE[r].d,1/60,lag=TRUE[r].tau) for r in ROOMS}
+        s.radiators={r:P.Radiator(TRUE[r],1/60) for r in ROOMS}  # mit flow (test_radiators.py) heizt der Heizkoerper den Fuehler mit
     def outside(s,t):  # Tagesgang
         h=(t.hour+t.minute/60); return 3+4*math.sin((h-9)/24*2*math.pi)
     def door(s,group):
         if group!="Gruppe 1": return 1
         hours=(s.t-s.start).total_seconds()/3600
         return 0 if any(a<=hours<b for a,b in DOOR_CLOSED) else 1
+    def shown(s,r):  # was der Fuehler ohne Offset zeigt
+        return s.temps[r]+s.bias[r]+s.radiators[r].shown
     def step(s,minutes=1):
         dt=minutes/60
         for r in ROOMS:
-            target,s.integral[r]=pi_valve(r,s.set[r],s.temps[r]+s.bias[r]+s.offset[r],s.integral[r],dt)
+            target,s.integral[r]=pi_valve(r,s.set[r],s.shown(r)+s.offset[r],s.integral[r],dt)
             s.valves[r]+=(target-s.valves[r])*min(1.0,dt/VALVE_LAG)
         D=sum(TRUE[r].demand(s.valves[r]) for r in ROOMS)
         was_on,on_for=s.state.boiler_on,s.state.on_for
+        warm=min(s.state.e/(0.25*TPLANT.e_buf),1.0)
         sup,share=P.plant_step(D,TPLANT,s.state,dt)
         s.boiler=1.0 if was_on and on_for>=TPLANT.t_start else 0.0  # gemessene Kesselleistung (Anteil)
         s.flow=20+50*share
-        # Versorgung je Raum (m) und Speicherfuehler: kalt, sobald der Puffer leer ist
+        # Versorgung je Raum (m) und Speicherfuehler: zeigt, wie warm der Puffer noch ist
         lack=P.shortage([(TRUE[r].demand(s.valves[r]),TRUE[r].m) for r in ROOMS],share)
-        s.tank=62.0 if lack<=0 and s.state.e>0.25*TPLANT.e_buf else 55.0-27.0*lack
+        s.tank=62.0 if warm>=1.0 else P.TANK_EMPTY+(P.TANK_FULL-P.TANK_EMPTY)*warm
         s.energy=getattr(s,'energy',0.0)+sup*dt
         out=s.outside(s.t)
         before=dict(s.temps)
@@ -74,10 +77,10 @@ class World:
             g=GROUPS[r]; others=[before[x] for x in ROOMS if x!=r and GROUPS[x]==g]
             ex=TRUE[r].k*s.door(g)*(sum(others)/len(others)-before[r]) if others else 0.0
             ex+=TRUE[r].c*(s.walls[r]-before[r]); s.walls[r]=P.wall_step(s.walls[r],before[r],TRUE[r],dt)
-            s.temps[r]=P.room_step(before[r],TRUE[r],s.delays[r].push(TRUE[r].heat(s.valves[r])*P.supplied(TRUE[r],lack)),out,dt,ex)
+            s.temps[r]=P.room_step(before[r],TRUE[r],s.radiators[r].push(s.valves[r],P.drive(TRUE[r],lack,before[r])),out,dt,ex)
         s.t+=timedelta(minutes=minutes)
     def reading(s,r):  # 0,1 K Aufloesung wie Homematic, mit Offset wie angezeigt
-        return round((s.temps[r]+s.bias[r]+s.offset[r])*10)/10
+        return round((s.shown(r)+s.offset[r])*10)/10
 class Gauge:
     def __init__(s,learner,plant0): s.l=learner; s.p0=plant0; s.state=None
     def update(s,valves,prior):

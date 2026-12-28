@@ -28,6 +28,31 @@ Raeume (je Raum r, Zeit in Stunden):
     d_r  Totzeit (h): so lange dauert es, bis Waerme aus geoeffneten Ventilen
          am Temperaturfuehler ankommt (Heizkoerper aufwaermen, Luft umwaelzen)
 
+Heizkoerper als eigener Speicher (ab 0.10, class Radiator): Bei offenem Ventil
+stroemt heisses Wasser nach, der Heizkoerper ist in Minuten heiss; ist es zu, gibt
+er seine Waerme nur noch an die Luft ab und wirkt ein bis zwei Stunden nach.
+H_r = Uebertemperatur des Heizkoerpers (1 = volle Waerme):
+
+    dH_r/dt = f_r * u ** gamma_r * (Versorgung_r - H_r) - H_r / tau_r
+    h_r = H_r;  Versorgung_r = supplied(...) + (20 - T_r) / 40
+
+    f_r   Durchfluss bei offenem Ventil (1/h), gamma_r Kruemmung der Ventilkennlinie
+    tau_r Zeit, in der ein abgesperrter Heizkoerper auskuehlt (h)
+
+Daraus folgt die Saettigung von selbst: bei grossem f_r heizt schon ein wenig
+geoeffnetes Ventil fast voll. Ein warmer Raum bekommt aus demselben Heizkoerper
+weniger Waerme (40 K Abstand zwischen Heizwasser und Raum bei 20 Grad).
+
+Anzeige und Raumluft (ab 0.10): Ein Thermostat am Heizkoerper misst dessen Waerme mit:
+
+    Anzeige = T_r + probe_r * S_r;   dS_r/dt = (H_r - S_r) / probe_lag_r
+
+Nebenraum (gross) am 19.12.2026: der Fuehler am Heizkoerper zeigte 23 Grad, mit den
+Werten des spaeteren Wandthermostats nachgerechnet hatte der Raum etwa 16. Soll,
+Ventilregelung und "warm" beziehen sich weiter auf die Anzeige. Messungen 18.-28.12.2026,
+Vorhersage 2 h voraus an Tagen, die nicht in der Anpassung waren, Mittel der sechs
+Raeume: beim Heizen 1,85 -> 0,66 K, ohne Heizen 0,42 -> 0,32 K.
+
 Kessel und Puffer (Leistungen in Vielfachen der Kessel-Dauerleistung):
 
     w_r  Leistungsbedarf des Raums bei offenen Ventilen (1.0 = genau die
@@ -73,8 +98,11 @@ REACH_TOLERANCE = 0.5  # "warm" = Sollwert minus diese Kelvin
 # Speicherfuehler ("Warmwasser" in StokerCloud, Grad): darueber voll versorgt, darunter
 # leer. 12.-22.12.2026: er faellt binnen einer Stunde von 57 auf 25 Grad, waehrend die
 # Raeume trotz offener Ventile kaum waermer werden, und steigt danach wieder auf ueber 60.
-TANK_FULL = 55.0
-TANK_EMPTY = 28.0
+# Mit 60/35 statt 55/28 sagt das Modell ab 0.10 genauer voraus (18.-28.12.2026).
+TANK_FULL = 60.0
+TANK_EMPTY = 35.0
+ROOM_REF = 20.0  # Raumtemperatur, auf die sich die Aufheizrate b bezieht (Grad)
+WATER_SPAN = 40.0  # Abstand Heizwasser - Raum bei ROOM_REF und voller Versorgung (K)
 
 # Stuetzstellen der Ventilkennlinie: Abweichung Soll minus Ist (K)
 CURVE_DEV = (-1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0)
@@ -119,11 +147,20 @@ class RoomParams:
     c: float = 0.0  # Waermeuebergang Luft - Waende (1/h); 0 = nur ein Speicher
     r: float = 0.15  # Speicher der Luft / Speicher der Waende
     m: float = 0.0  # Waermeanteil bei leerem Puffer (ueberall 0 = gleichmaessig verteilt)
+    # Heizkoerper als Speicher (ab 0.10): Durchfluss bei offenem Ventil (1/h); tau ist dann
+    # die Auskuehlzeit des abgesperrten Heizkoerpers. None = Kennlinie und Traegheit wie bisher
+    # (Einzelschaetzungen vor der ersten Anpassung)
+    flow: float | None = None
+    probe: float = 0.0  # K, die der Fuehler bei voller Waermeabgabe mehr anzeigt als der Raum hat
+    probe_lag: float = 0.2  # h, so verzoegert sieht der Fuehler die Waerme des Heizkoerpers
 
     def heat(self, opening: float) -> float:
         """Anteil der vollen Heizkoerperleistung bei dieser Ventilstellung."""
         if opening <= 0:
             return 0.0
+        if self.flow is not None:  # stationaer: Zufluss gegen Abgabe
+            inflow = self.flow * opening**self.gamma
+            return inflow / (inflow + 1.0 / max(self.tau, 1e-3))
         if self.sat is not None:
             s = max(self.sat, 1e-3)
             opening = min((1.0 - math.exp(-opening / s)) / (1.0 - math.exp(-1.0 / s)), 1.0)
@@ -135,6 +172,11 @@ class RoomParams:
         Kennlinie des Thermostats begrenzt dann auf die Hoechstoeffnung)."""
         if fraction <= 0:
             return 0.0
+        if self.flow is not None:
+            if fraction >= self.heat(1.0):
+                return max(1.0, fraction)
+            inflow = fraction / (1.0 - fraction) / max(self.tau, 1e-3)
+            return (inflow / self.flow) ** (1.0 / self.gamma)
         if self.sat is not None and fraction >= 1.0:
             return fraction
         base = fraction ** (1.0 / self.gamma) if self.gamma > 0 else fraction
@@ -224,6 +266,8 @@ def hold_opening(params: RoomParams, temp: float, outside: float, exchange: floa
     needed = (params.a * (temp - outside) - exchange) / params.b  # Waermeanteil
     if needed <= 0:
         return 0.0
+    if params.flow is not None:
+        needed /= max(drive(params, 0.0, temp), 0.05)
     return params.opening_for(needed)
 
 
@@ -264,11 +308,11 @@ def plant_step(
     return supply, share
 
 
-def tank_level(temp: float | None) -> float | None:
+def tank_level(temp: float | None, full: float = TANK_FULL, empty: float = TANK_EMPTY) -> float | None:
     """Versorgung laut Speicherfuehler: 1 = voll, 0 = leer."""
     if temp is None:
         return None
-    return min(max((temp - TANK_EMPTY) / (TANK_FULL - TANK_EMPTY), 0.0), 1.0)
+    return min(max((temp - empty) / (full - empty), 0.0), 1.0)
 
 
 def shortage(demands: list[tuple[float, float]], share: float) -> float:
@@ -288,6 +332,15 @@ def shortage(demands: list[tuple[float, float]], share: float) -> float:
 def supplied(params: RoomParams, lack: float) -> float:
     """Anteil des Bedarfs, den ein Raum bei diesem Mangel bekommt."""
     return 1.0 - (1.0 - params.m) * lack
+
+
+def drive(params: RoomParams, lack: float, air: float) -> float:
+    """Versorgung eines Heizkoerpers: Mangel und, ab 0.10, die Raumtemperatur (ein warmer
+    Raum nimmt weniger Waerme ab)."""
+    supply = supplied(params, lack)
+    if params.flow is None:
+        return supply
+    return max(supply + (ROOM_REF - air) / WATER_SPAN, 0.0)
 
 
 def wall_step(wall: float, temp: float, params: RoomParams, dt: float) -> float:
@@ -326,6 +379,56 @@ class Delay:
         return self._state
 
 
+class Radiator:
+    """Heizkoerper und Fuehler eines Raums: Ventil -> Waermeabgabe -> Anzeige.
+
+    heat, seen: Zustand zu Beginn (Waerme im Heizkoerper; wie viel davon der Fuehler
+    sieht); ohne Angabe eingeschwungen bei 'opening'. Ohne Durchfluss (flow None)
+    gelten Kennlinie, Totzeit und Traegheit wie bis 0.9.
+    """
+
+    def __init__(
+        self,
+        params: RoomParams,
+        dt: float,
+        opening: float = 0.0,
+        supply: float = 1.0,
+        heat: float | None = None,
+        seen: float | None = None,
+    ) -> None:
+        self._p = params
+        self._dt = dt
+        steady = params.heat(opening) * supply
+        self.heat = steady if heat is None else heat
+        self.seen = self.heat if seen is None else seen
+        if params.flow is None:
+            self._delay = Delay(params.d, dt, steady, params.tau)
+        else:
+            self._delay = Delay(params.d, dt, params.flow * max(opening, 0.0) ** params.gamma)
+            self._cool = 1.0 / max(params.tau, 1e-3)
+        self._follow = 1.0 - math.exp(-dt / max(params.probe_lag, 1e-3))
+
+    def push(self, opening: float, supply: float) -> float:
+        """Einen Schritt rechnen; liefert die mittlere Waermeabgabe (Anteil der vollen)."""
+        p = self._p
+        if p.flow is None:
+            mean = self.heat = self._delay.push(p.heat(opening) * supply)
+        else:
+            inflow = self._delay.push(p.flow * opening**p.gamma if opening > 0 else 0.0)
+            rate = inflow + self._cool
+            target = inflow * supply / rate
+            after = target + (self.heat - target) * math.exp(-rate * self._dt)
+            mean = (self.heat + after) / 2
+            self.heat = after
+        self.seen += (mean - self.seen) * self._follow
+        return mean
+
+    @property
+    def shown(self) -> float:
+        """So viel K zeigt der Fuehler gerade mehr an, als der Raum hat."""
+        return self._p.probe * self.seen
+
+
 def room_step(
     temp: float, params: RoomParams, supply: float, outside: float, dt: float, exchange: float = 0.0
 ) -> float:
@@ -342,20 +445,26 @@ def solo_minutes(
     outside: float = 0.0,
     limit: float = 24 * 60,
     wall: float | None = None,
+    heat: float = 0.0,
+    seen: float | None = None,
 ) -> float:
     """Aufheizdauer eines Raums, der allein heizt (voller Puffer), in Minuten.
 
-    wall: Temperatur der Waende zu Beginn (ohne Angabe wie die Raumluft)."""
+    t_from, t_to: angezeigte Temperaturen. wall: Temperatur der Waende zu Beginn (ohne
+    Angabe wie die Raumluft). heat, seen: noch warmer Heizkoerper (class Radiator)."""
     state = PlantState(plant.e_buf)
-    temp, minutes, dt = t_from, 0.0, 5 / 60
-    wall = t_from if wall is None else wall
-    delay = Delay(params.d, dt, lag=params.tau)
-    while temp < t_to - REACH_TOLERANCE and minutes < limit:
-        flux = params.c * (wall - temp)
-        opening = valve(t_to, temp, params.curve, hold_opening(params, temp, outside, flux))
+    minutes, dt = 0.0, 5 / 60
+    radiator = Radiator(params, dt, heat=heat, seen=seen)
+    air = t_from - radiator.shown
+    wall = air if wall is None else wall
+    while air + radiator.shown < t_to - REACH_TOLERANCE and minutes < limit:
+        flux = params.c * (wall - air)
+        opening = valve(t_to, air + radiator.shown, params.curve, hold_opening(params, air, outside, flux))
         _, share = plant_step(params.demand(opening), plant, state, dt)
-        wall = wall_step(wall, temp, params, dt)
-        temp = room_step(temp, params, delay.push(params.heat(opening) * share), outside, dt, flux)
+        wall = wall_step(wall, air, params, dt)
+        # allein: der Raum bekommt genau den Versorgungsanteil
+        supply = share if params.flow is None else max(share + (ROOM_REF - air) / WATER_SPAN, 0.0)
+        air = room_step(air, params, radiator.push(opening, supply), outside, dt, flux)
         minutes += 5
     return minutes
 

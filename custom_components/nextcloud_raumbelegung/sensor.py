@@ -179,7 +179,13 @@ class RoomTemperatureSensor(StatusEntity, SensorEntity):
     def _extra(self) -> dict[str, Any] | None:
         # am Thermostat eingestellter Offset (K); "nicht lesbar", wenn er sich nicht lesen laesst
         offset = self._status.get("offset")
-        return {"thermostat_offset": "nicht lesbar" if offset is None else round(offset, 1)}
+        temp, more, full = (self._status.get(key) for key in ("temp", "probe_now", "probe"))
+        return {
+            "thermostat_offset": "nicht lesbar" if offset is None else round(offset, 1),
+            # Schaetzung des Modells: der Fuehler misst die Waerme des Heizkoerpers mit
+            "raumluft_geschaetzt": None if temp is None or more is None else round(temp - more, 1),
+            "fuehler_mehr_bei_voller_waerme_k": None if full is None else round(full, 1),
+        }
 
 
 class ThermostatOffsetSensor(StatusEntity, SensorEntity):
@@ -333,7 +339,7 @@ class DeadTimeSensor(StatusEntity, SensorEntity):
         return {
             "gemessene_heizbeginne": self._status.get("dead_events"),
             "unsicherheit_min": None if sigma is None else round(sigma * 60),
-            # Traegheit der Heizkoerper: Waerme kommt danach verzoegert an und wirkt nach
+            # Auskuehlzeit des abgesperrten Heizkoerpers: so lange wirkt er nach
             "traegheit_min": None if tau is None else round(tau * 60),
             "traegheit_unsicherheit_prozent": _spread(self._status, "tau"),
         }

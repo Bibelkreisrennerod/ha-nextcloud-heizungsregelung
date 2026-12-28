@@ -51,7 +51,8 @@ from typing import Callable
 
 from .physics import (
     REACH_TOLERANCE,
-    Delay,
+    Radiator,
+    drive,
     PlantParams,
     PlantState,
     RoomParams,
@@ -59,7 +60,6 @@ from .physics import (
     hold_opening,
     room_step,
     shortage,
-    supplied,
     valve,
     wall_step,
 )
@@ -102,6 +102,10 @@ class RoomInput:
     group: str | None = None
     door_open: float = 1.0  # Anteil der Zeit mit offenen Tueren (aus der Anpassung)
     wall: float | None = None  # geschaetzte Temperatur der Waende (None = wie die Luft)
+    # Waerme im Heizkoerper und wie viel davon der Fuehler gerade sieht (physics.Radiator);
+    # None = eingeschwungen bei der jetzigen Ventilstellung
+    heat: float | None = None
+    seen: float | None = None
 
     def target(self, index: int) -> float:
         return self.targets[index] if index < len(self.targets) else self.comfort
@@ -184,18 +188,22 @@ def simulate(
 ) -> SimResult:
     """Alle Raeume gemeinsam simulieren; Zeitpunkt 'warm' je Raum fuer seinen ersten Termin."""
     state = state.copy()
-    temps = [r.temp for r in rooms]
     params = [
         # vorsichtig = jeder Raum reagiert um den Sicherheitsfaktor langsamer
         # (Aufheizen, Auskuehlen, Totzeit), Aufheizdauern also um diesen Faktor laenger
         replace(
             r.params, a=r.params.a / factor, b=r.params.b / factor, c=r.params.c / factor,
-            d=r.params.d * factor, tau=r.params.tau * factor,
+            d=r.params.d * factor, tau=r.params.tau * factor, probe_lag=r.params.probe_lag * factor,
+            flow=None if r.params.flow is None else r.params.flow / factor,
         )
         for r, factor in ((r, r.safety if cautious else 1.0) for r in rooms)
     ]
-    walls = [r.temp if r.wall is None else r.wall for r in rooms]
-    delays = [Delay(p.d, STEP_H, p.heat(r.valve or 0.0), p.tau) for r, p in zip(rooms, params)]
+    radiators = [
+        Radiator(p, STEP_H, r.valve or 0.0, heat=r.heat, seen=r.seen) for r, p in zip(rooms, params)
+    ]
+    # Raumluft: angezeigte Temperatur ohne die Waerme, die der Fuehler vom Heizkoerper sieht
+    temps = [r.temp - radiator.shown for r, radiator in zip(rooms, radiators)]
+    walls = [t if r.wall is None else r.wall for r, t in zip(rooms, temps)]
     reach: dict[str, datetime | None] = {r.name: None for r in rooms}
     peak = {r.name: r.temp for r in rooms}
     energy = 0.0
@@ -208,8 +216,8 @@ def simulate(
             for i, (p, w, t) in enumerate(zip(params, walls, temps))
         ]
         valves = [
-            valve(s, t, p.curve, hold_opening(p, t, out, x))
-            for s, t, p, x in zip(setpoints, temps, params, exchanges)
+            valve(s, t + radiator.shown, p.curve, hold_opening(p, t, out, x))
+            for s, t, p, x, radiator in zip(setpoints, temps, params, exchanges, radiators)
         ]
         demands = [(p.demand(v), p.m) for p, v in zip(params, valves)]
         supply, share = plant_step(sum(d for d, _ in demands), plant, state, STEP_H)
@@ -217,11 +225,12 @@ def simulate(
         walls = [wall_step(w, t, p, STEP_H) for w, t, p in zip(walls, temps, params)]
         energy += supply * STEP_H
         temps = [
-            room_step(t, p, delay.push(p.heat(v) * supplied(p, lack)), out, STEP_H, x)
-            for t, p, v, delay, x in zip(temps, params, valves, delays, exchanges)
+            room_step(t, p, radiator.push(v, drive(p, lack, t)), out, STEP_H, x)
+            for t, p, v, radiator, x in zip(temps, params, valves, radiators, exchanges)
         ]
         moment += STEP
-        for room, temp in zip(rooms, temps):
+        for room, air, radiator in zip(rooms, temps, radiators):
+            temp = air + radiator.shown  # "warm" gilt fuer die Anzeige
             peak[room.name] = max(peak[room.name], temp)
             plan = plans.get(room.name)
             if reach[room.name] is not None or plan is None or plan.deadline is None:

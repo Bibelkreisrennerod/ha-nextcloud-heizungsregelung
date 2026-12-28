@@ -17,10 +17,17 @@ lernen.
 | `test_offline.py` | Betrieb ohne Nextcloud: Start mit bekannten Räumen oder gespeichertem Stand, Messen läuft weiter, Heizgruppen zurück ans Homematic-Profil, Übernahme bei Rückkehr; Rückgabewert 1 bei Fehlern |
 | `test_sensor_change.py` | Fühlerwechsel (etwa 3 min): Heizkörperfühler zeigt beim Heizen bis 8 K mehr, dann Wandthermostat und ein Testlauf; Erkennen, Offset je Fühler, Aufheizdauer (21.12.2026: wahr 180 min, getrennt 180, gemischt 100); Rückgabewert 1 bei Fehlern |
 | `test_walls.py` | Zwei Wärmespeicher (Luft, Wände) und gemessener Puffer: Anpassung findet die wahren Werte, Archiv alt/neu, Nachtragen der Pufferwerte; Rückgabewert 1 bei Fehlern |
+| `test_radiators.py` | Heizkörper als Speicher, Fühler am Heizkörper (Werte aus den Messungen vom 18.–28.12.2026): Vorhersagefehler, Aufheizdauer, Mehranzeige der Fühler, derselbe Testlauf lohnt beim Wiederholen weniger (etwa 2 min); Rückgabewert 1 bei Fehlern |
 | `test_problems.py` | Störungen: Kalender weg, Thermostat weg, Befehle schlagen fehl oder hängen, Sollwert nicht übernommen, Rückgabe wird nachgeholt, Fehler in Raum oder Takt; Rückgabewert 1 bei Fehlern |
 | `test_stokercloud.py` | Auswertung einer StokerCloud-Antwort wie vom Kessel der Gemeinde: Kesseltemperatur, Warmwasser-Ist (nicht die Schaltdifferenz), Leistung in kW und Prozent der Nennleistung |
 
 Reihenfolge: erst `test_learn.py`, dann `test_plan.py`.
+
+Seit 0.10 rechnet das Modell mit Heizkörpern als Speicher und Fühlern am
+Heizkörper. Das Gebäude in `harness.py` hat noch die einfachere Physik (eine
+Trägheit in beide Richtungen); `test_learn.py` prüft damit, dass das Modell auch
+dort brauchbar vorhersagt (28.12.2026: 0,1–0,35 K beim Heizen, mit 0.9.4 0,03–0,26 K).
+Die Werte für flow, gamma und probe haben dort keine Entsprechung.
 
 Seit 0.6 hat die wahre Physik je Raum gamma (Ventilstellung → Wärme, 0,75–0,9),
 Wärmeaustausch mit den Nachbarn (Saal+Küche, Nebenräume) und eine Tür

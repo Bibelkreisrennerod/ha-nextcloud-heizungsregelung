@@ -18,7 +18,9 @@ EXPLANATIONS: dict[str, str] = {
     # Raum: Zustand und Plan
     "heating_demand": "An, solange die Steuerung den Raum aufheizt oder warm hält (Komfort-Sollwert). Attribut „zieltemperatur“: Ziel des laufenden oder nächsten Termins, „ziel_grund“ sagt, woher es kommt (Regel, Angabe im Termin oder Komforttemperatur des Raums).",
     "occupied": "An während eines Termins im Nextcloud-Kalender, der diesen Raum belegt. Unbekannt, solange kein aktueller Kalenderstand vorliegt.",
-    "room_temperature": "Gemessene Raumtemperatur, gemittelt über die Heizgruppen des Raums.",
+    "room_temperature": "Gemessene Raumtemperatur, gemittelt über die Heizgruppen des Raums. Misst nur ein Thermostat "
+    "am Heizkörper, zeigt es beim Heizen dessen Wärme mit an. „raumluft_geschaetzt“: so warm ist der Raum laut Modell "
+    "(Schätzung; genauer misst nur ein Fühler abseits des Heizkörpers).",
     "thermostat_offset": "Am Thermostat eingestellter Temperatur-Offset (Homematic-App), aus Homematic IP Cloud "
     "gelesen. Die angezeigte Raumtemperatur enthält ihn schon. Wird er verstellt, rechnet die "
     "Modellanpassung frühere Messpunkte auf den neuen Offset um; der Verlauf dient beim Lernen aus der "
@@ -45,10 +47,9 @@ EXPLANATIONS: dict[str, str] = {
         "und 10 K Unterschied kühlt der Raum 0,5 K pro Stunde ab. Zeitkonstante = 1 / Konstante."
     ),
     "heating_rate": (
-        "Wie schnell die Heizkörper den Raum erwärmen können, ohne Abzug des Wärmeverlusts und bei vollem "
-        "Puffer. Das Modell rechnet je 100 % Ventilstellung: Wärme = Aufheizrate x gemeldete Ventilstellung. "
-        "Da die Ventile nur bis zur Höchstöffnung öffnen, ist Aufheizrate x Höchstöffnung der realistische "
-        "Wert; netto bleibt davon der Wärmeverlust abzuziehen."
+        "Wie schnell ein voll heißer Heizkörper die Raumluft erwärmt, ohne Abzug des Wärmeverlusts und bei "
+        "vollem Puffer. Die Anzeige eines Thermostats am Heizkörper steigt schneller, weil es dessen Wärme "
+        "mitmisst (Attribut fuehler_mehr_bei_voller_waerme_k der Raumtemperatur)."
     ),
     "power_demand": (
         "Anteil der Kessel-Dauerleistung, den der Raum zieht, gerechnet je 100 % Ventilstellung. Ziehen alle "
@@ -56,8 +57,8 @@ EXPLANATIONS: dict[str, str] = {
     ),
     "dead_time": (
         "Totzeit: wie lange es nach dem Öffnen der Ventile dauert, bis überhaupt Wärme am Thermometer "
-        "ankommt. Attribut traegheit_min: danach kommt die Wärme verzögert an und wirkt nach dem Schließen "
-        "noch nach (Speicherwirkung von Wasser und Heizkörper)."
+        "ankommt. Attribut traegheit_min: so lange wirkt ein abgesperrter Heizkörper nach (Speicherwirkung von "
+        "Wasser und Stahl); beim Öffnen wird er viel schneller warm."
     ),
     "prediction_error": (
         "Bei jeder Modellanpassung (alle 12 h, über die letzten 10 Tage) rechnet die Steuerung alle 30 "
@@ -114,9 +115,10 @@ EXPLANATIONS: dict[str, str] = {
         "Mittlerer Fehler (K), mit dem das Modell bei der letzten Anpassung (alle 12 h) die gemessenen "
         "Raumtemperaturen 30, 60 und 120 min voraus nachgerechnet hat. Unter 0,2 K gut, über 0,5 K stimmt "
         "das Modell noch nicht. Die Attribute zeigen je Raum die Unsicherheit der gelernten Werte, "
-        "die Sättigung der Ventilkennlinie (ventil_saettigung: Öffnung, bei der 63 % der vollen Wärme "
-        "ankommen; klein heißt, schon ein wenig geöffnetes Ventil heizt fast voll), gamma (Krümmung "
-        "der Kennlinie, 1 = keine) und den "
+        "den Heizkörper (durchfluss_pro_h: groß heißt, schon ein wenig geöffnetes Ventil heizt fast voll; "
+        "heizkoerper_auskuehlzeit_h: so lange wirkt er abgesperrt nach; gamma: Krümmung der Ventilkennlinie), "
+        "fuehler_mehr_bei_voller_waerme_k (so viel zeigt der Fühler bei heißem Heizkörper mehr an als der Raum "
+        "hat; groß bei Thermostaten am Heizkörper, klein bei Wandthermostaten) und den "
         "Wärmeaustausch mit den Nachbarräumen und den Wänden (uebergang_waende_pro_h); "
         "waerme_bei_leerem_puffer: welcher Anteil der Wärme noch ankommt, wenn der Speicherfühler kalt ist; „tueren“: wie "
         "oft die Türen einer Raumgruppe laut Schätzung offen waren; „grenzen“: Werte am Rand des "
@@ -126,7 +128,8 @@ EXPLANATIONS: dict[str, str] = {
     "global_test_run": (
         "Der Kalibrierlauf, der die Unsicherheit der gelernten Werte am stärksten verkleinern würde, "
         "berechnet für die kälteste Stunde der nächsten 24 h. Informationsgewinn 1,0 heisst: der Bereich "
-        "der noch möglichen Werte schrumpft um den Faktor e (2,7). Starten über den Dienst kalibrierlauf "
+        "der noch möglichen Werte schrumpft um den Faktor e (2,7). Läufe, bei denen laut Modell nach 24 h nicht "
+        "alle Räume warm sind, stehen am Ende. Starten über den Dienst kalibrierlauf "
         "mit den Räumen aus dem Attribut raeume."
     ),
     "global_boiler_state": "Betriebszustand des Kessels: Störung (Alarm gemeldet), aus, heizt (Leistung über 0) oder in Bereitschaft (läuft, Leistung 0). Attribut „code“ ist die Nummer von StokerCloud (z. B. state_7), deren Bedeutung NBE nicht veröffentlicht.",
