@@ -10,7 +10,7 @@ Raum (`CUTYPE=ROOM`). Die eingebaute CalDAV-Integration von Home Assistant
 gibt diese Information nicht weiter, deshalb fragt diese Integration
 Nextcloud direkt ab.
 
-> Stand: Version 0.9.4. Modell, Lernen und Planung sind mit Simulationen
+> Stand: Version 0.10.0. Modell, Lernen und Planung sind mit Simulationen
 > getestet, der Betrieb mit echten Thermostaten steht noch aus.
 
 ## Was die Steuerung macht
@@ -77,6 +77,35 @@ Nextcloud direkt ab.
   Attribut an den Sensoren und bestimmt den Sicherheitszuschlag
   (95 % der Aufheizdauern). Die Rechnung läuft im Hintergrund und dauert
   für einen Tag unter einer Sekunde.
+- **Ab 0.10.0: Heizkörper als Wärmespeicher, Fühler am Heizkörper**
+  - **Heizkörper:** Bei offenem Ventil ist ein Heizkörper in Minuten heiß,
+    abgesperrt wirkt er ein bis zwei Stunden nach. Bisher rechnete das Modell in
+    beiden Richtungen mit derselben Trägheit.
+  - **Fühler:** Ein Thermostat am Heizkörper misst dessen Wärme mit. Das Modell
+    lernt je Raum, wie viel (`fuehler_mehr_bei_voller_waerme_k`), und schätzt die
+    Raumluft (`raumluft_geschaetzt` an der Raumtemperatur). Nebenraum (groß),
+    19.12.2026: Anzeige 23 °C, nachgerechnet etwa 16 °C im Raum. Sollwerte und
+    „warm“ beziehen sich weiter auf die Anzeige; genau misst nur ein Fühler
+    abseits des Heizkörpers.
+  - **Knappe Wärme:** Was dem Puffer fehlt, teilt sich die Kesselleistung auf
+    die offenen Heizkörper auf. Bisher zählte nur der Speicherfühler.
+  - **Genauigkeit:** Messungen 18.–28.12.2026, 2 h voraus, geprüft an Tagen, die
+    nicht in der Anpassung waren, Mittel der sechs Räume: beim Heizen 1,85 → 0,66 K
+    (in jedem Raum besser), ohne Heizen 0,42 → 0,32 K. Nebenraum (klein) (0,86 K),
+    Sonntagsschulraum (0,80 K) und Vorraum Küche 2 (1,21 K) liegen beim Heizen noch
+    über der Grenze von 0,75 K.
+  - **Ehrlicher Vorhersagefehler:** Vor jeder Anpassung (alle 12 h) sagt das
+    bisherige Modell die Stunden seit der letzten voraus, die es noch nicht kennt.
+    Angezeigt wird das Mittel der letzten 14 Tage je Raum, danach richtet sich auch
+    „kalibriert“. Bis 0.9.4 kam der Fehler aus denselben Tagen wie das Gelernte und
+    war zu günstig. Startwert nach dem Update: eine eigene Anpassung ohne die
+    letzten 3 Tage, geprüft an diesen. Gibt es für einen Raum noch zu wenige
+    unbekannte Stunden, gilt der alte Wert (Attribut `geprueft_beim_heizen`).
+  - **Empfohlener Testlauf:** Ein simulierter Lauf wird jetzt ausgewertet wie ein
+    gemessener. Wiederholungen sahen vorher viel lohnender aus, als sie waren;
+    Läufe, die laut Modell nach 24 h nicht alle Räume warm haben, stehen am Ende.
+  - **Einmal neu lernen:** Nach dem Update rechnet die Steuerung beim ersten Start
+    alle Werte aus Recorder und Messpunkt-Archiv neu.
 - **Ab 0.9.0: Störungsmeldung, Luft und Wände, gemessener Puffer**
   - **Sensor „Störung“** (Gerät Heizungssteuerung): an, sobald die Steuerung
     nicht wie vorgesehen arbeiten kann. Gründe im Attribut `gruende`: Kalender

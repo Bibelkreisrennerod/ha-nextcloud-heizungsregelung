@@ -122,6 +122,10 @@ STORE_VERSION = 1
 SAMPLE_HOURS = SAMPLE_INTERVAL.total_seconds() / 3600
 SAVE_EVERY = timedelta(minutes=30)  # nach normalen Messpunkten hoechstens so oft speichern
 ARCHIVE_SAVE_EVERY = timedelta(hours=3)  # Messpunkt-Archiv (eigene Datei) so oft schreiben
+# Speicherfuehler (Grad), ab dem der Puffer fuer die Pufferreserve als voll bzw. leer gilt. Das
+# Lernen (physics.TANK_FULL) sieht schon bei 58 Grad etwas Mangel; in Ruhe steht er oft dort.
+GAUGE_FULL = 55.0
+GAUGE_EMPTY = 28.0
 HISTORY_DAYS = 14  # so weit zurueck aus dem Recorder lernen (er haelt meist 10 Tage)
 SOURCE_CONFIRM = 3  # Takte, bis ein anderer Fuehler als Wechsel gilt (Neuladen von Homematic IP)
 BOOTSTRAP_DELAY = 120  # s nach dem Start, damit alle Entitaeten geladen sind
@@ -1302,7 +1306,7 @@ class HeatingController:
         # Speicherfuehler: faellt er, ist der Puffer leer, egal was das Modell meint; ist er
         # heiss, hat der Puffer mindestens noch volle Versorgung (unteres Viertel, plant_step)
         tank = self._tank()
-        level = tank_level(tank)
+        level = tank_level(tank, GAUGE_FULL, GAUGE_EMPTY)
         if level is not None:
             edge = 0.25 * plant.e_buf
             self.gauge.e = max(self.gauge.e, edge) if level >= 1.0 else edge * level
@@ -1412,13 +1416,16 @@ class HeatingController:
             plant = PlantParams(p_max_kw=self._boiler_nominal_kw())
             prior = {room: PRIOR_PREHEAT_MIN for room in learner.rooms}
             data = learner.prepare_fit(now, plant, prior, self.room_groups(), days=self._fit_window())
+            # Zuerst: wie gut hat das bisherige Modell die Stunden seither vorhergesagt?
+            check = learner.prepare_unseen(now, plant, prior, self.room_groups(), days=self._fit_window())
+            unseen = await self.hass.async_add_executor_job(learner.run_unseen, check)
             # Testlaeufe fuer die kaelteste Stunde der naechsten 24 h bewerten
             ahead = [v for t, v in self._forecast if now <= t <= now + timedelta(hours=24)]
             cold = min(ahead) if ahead else outside
             state = await self.hass.async_add_executor_job(learner.run_fit, data, now, plant, cold)
             if state is None or learner is not self.learner:
                 return
-            learner.apply_fit(state)
+            learner.apply_fit(state, unseen)
             self._force_plan = True
             self._save()
             _LOGGER.info(
@@ -1646,11 +1653,12 @@ class HeatingController:
         inputs = []
         calibration_rooms = self._calibration_rooms()
         groups = self.room_groups()
-        walls = self.learner.wall_temps()
+        states = self.learner.room_states()
         for room, info in infos.items():
             if not info["climates"] or info["temp"] is None:
                 continue
             state = self.rooms[room]
+            hidden = states.get(room) or {}
             comfort = info["next_target"].value  # Ziel des Termins, fuer den geplant wird
             fixed = None
             calibration = self.calibration
@@ -1687,7 +1695,9 @@ class HeatingController:
                     valve=info["valve"],
                     group=groups.get(room),
                     door_open=self._door_open(groups.get(room)),
-                    wall=walls.get(room),
+                    wall=hidden.get("wall"),
+                    heat=hidden.get("heat"),
+                    seen=hidden.get("seen"),
                 )
             )
         return inputs
@@ -2111,9 +2121,13 @@ class HeatingController:
             lead = (plan.deadline - plan.heat_start()).total_seconds() / 60
         # Bestfall: der Raum allein, voller Puffer, jetzige Aussentemperatur, ohne Zuschlag
         solo = None
+        hidden = self.learner.room_states().get(room) or {}
         outside = self._outside_now()
         if info["temp"] is not None and outside is not None:
-            solo = solo_minutes(params, plant, t_from=info["temp"], t_to=info["comfort"], outside=outside, limit=24 * 60, wall=self.learner.wall_temps().get(room))
+            solo = solo_minutes(
+                params, plant, t_from=info["temp"], t_to=info["comfort"], outside=outside, limit=24 * 60,
+                wall=hidden.get("wall"), heat=hidden.get("heat", 0.0), seen=hidden.get("seen"),
+            )
         return {
             "solo": None if solo is None or solo >= 24 * 60 else round(solo),
             "mode": info.get("mode"),
@@ -2150,7 +2164,9 @@ class HeatingController:
             "c": params.c,
             "r": params.r,
             "m": params.m,
-            "wall": self.learner.wall_temps().get(room),
+            "wall": hidden.get("wall"),
+            "probe": params.probe if params.flow is not None else None,
+            "probe_now": params.probe * hidden["seen"] if params.flow is not None and "seen" in hidden else None,
             "boost": info.get("boost", False),
             "sigma": self.learner.sigma(room),
             "curve": params.curve,
@@ -2162,6 +2178,8 @@ class HeatingController:
             "err_heat": stats.err_heat,
             "err_idle_n": stats.err_idle_n,
             "err_heat_n": stats.err_heat_n,
+            "err_idle_unseen": stats.err_idle_unseen,
+            "err_heat_unseen": stats.err_heat_unseen,
             "boiler_kw": plant.p_max_kw,
             "safety": self.learner.safety(room),
             "cool_windows": stats.cool_windows,
@@ -2208,10 +2226,15 @@ class HeatingController:
                 "totzeit_min": None if d is None else round(d * 60),
                 "traegheit_prozent": percent(f"{room}|tau"),
                 "leistungsbedarf_prozent": percent(f"{room}|w"),
-                # Ventilstellung, bei der 63 % der vollen Waerme ankommen (klein = fast
-                # volle Waerme schon bei wenig Oeffnung, ab 1 etwa proportional)
-                "ventil_saettigung": (fit.get("values") or {}).get(f"{room}|sat"),
-                "saettigung_unsicherheit_prozent": percent(f"{room}|sat"),
+                # Heizkoerper als Speicher: Durchfluss bei offenem Ventil (gross = schon wenig
+                # Oeffnung heizt fast voll) und wie lange er abgesperrt nachwirkt
+                "durchfluss_pro_h": (fit.get("values") or {}).get(f"{room}|flow"),
+                "durchfluss_unsicherheit_prozent": percent(f"{room}|flow"),
+                "heizkoerper_auskuehlzeit_h": (fit.get("values") or {}).get(f"{room}|tau"),
+                # So viel zeigt der Fuehler bei voll heissem Heizkoerper mehr an, als der Raum hat
+                "fuehler_mehr_bei_voller_waerme_k": (fit.get("values") or {}).get(f"{room}|probe"),
+                "fuehler_mehr_unsicherheit_k": sigma.get(f"{room}|probe"),
+                "fuehler_verzoegerung_h": (fit.get("values") or {}).get(f"{room}|probe_lag"),
                 "ventil_waerme_gamma": (fit.get("values") or {}).get(f"{room}|gamma"),
                 "gamma_unsicherheit": sigma.get(f"{room}|gamma"),
                 "austausch_nachbarn_pro_h": (fit.get("values") or {}).get(f"{room}|k"),
@@ -2241,6 +2264,11 @@ class HeatingController:
             "archiv_tage": round(self.learner.archive.days(), 1),
             "archiv_messpunkte": len(self.learner.archive),
             "fenstervergleich": self._compare_summary(),
+            "unbekannte_stunden": {
+                "heizen_k": self.learner.unseen_error(None, "heat")[0],
+                "ohne_heizen_k": self.learner.unseen_error(None, "idle")[0],
+                "pruefungen": len(self.learner.unseen),
+            },
             "residuals": fit.get("residuals"),
             "iterations": fit.get("iterations"),
             "e_buf_spread": percent("|e_buf"),

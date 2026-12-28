@@ -76,7 +76,8 @@ SAMPLE = timedelta(minutes=5)
 # 10: Kennlinie mit Saettigung und gamma (enthaelt die Potenz bis 0.7.2).
 # 11: Fuehlerwechsel (Messwerte davor getrennt ausgewertet).
 # 12: Waende als zweiter Speicher, gemessene Versorgung (Speicherfuehler), m je Raum.
-MODEL_VERSION = 12
+# 13: Heizkoerper als Speicher, Fuehler sieht dessen Waerme, Versorgung mit Kesselleistung.
+MODEL_VERSION = 13
 DECAY = 0.9998  # je Messpunkt, Halbwertszeit ~ 12 Tage
 COOL_WINDOW = 12  # Messpunkte (60 min)
 HEAT_WINDOW = 3  # Messpunkte (15 min)
@@ -130,9 +131,35 @@ FIT_WINDOW_DAYS = 30  # Fenster der gemeinsamen Anpassung (Einstellung "Anpassun
 COMPARE_WINDOWS = (7, 14, 30, 60, 90)  # Fenstervergleich: diese Laengen in Tagen
 COMPARE_TEST_DAYS = 3  # ... gepruefte an den letzten so vielen Tagen, die keines der Fenster enthaelt
 COMPARE_EVERY = timedelta(days=7)
+UNSEEN_DAYS = 14  # Vorhersagefehler: Mittel ueber die Pruefungen der letzten so vielen Tage
 WALL_DAYS = 5  # so lange wirkt der Verlauf in den Waenden nach (Zeitkonstante bis etwa 2 Tage)
 COMPARE_MIN_DAYS = COMPARE_WINDOWS[0] + COMPARE_TEST_DAYS
 Z_95 = 1.65  # einseitiges 95-%-Quantil der Normalverteilung
+
+
+def _fitted_params(values: Any, curve: tuple[float, ...] | None = None) -> RoomParams | None:
+    """RoomParams aus angepassten Werten; values(Groesse) -> Wert oder None."""
+    a, b, d, w = (values(key) for key in ("a", "b", "d", "w"))
+    if None in (a, b, d, w):
+        return None
+
+    def get(key: str, default: Any) -> Any:
+        value = values(key)
+        return default if value is None else value
+
+    return RoomParams(
+        a=a, b=b, w=w, d=d,
+        curve=curve,
+        tau=get("tau", PRIOR_TAU),
+        flow=values("flow"),
+        gamma=get("gamma", 1.0),
+        k=get("k", 0.0),
+        c=get("c", 0.0),
+        r=get("r", estimation.PRIOR_R),
+        m=get("m", 0.0),
+        probe=get("probe", 0.0),
+        probe_lag=get("probe_lag", estimation.PRIOR_PROBE_LAG),
+    )
 
 
 def flow_share(flow: float | None, flow_full: float | None) -> float | None:
@@ -175,6 +202,9 @@ class RoomStats:
     err_idle_n: int = 0
     err_heat: float | None = None  # ... mit Heizen
     err_heat_n: int = 0
+    # Fehler an Stunden gemessen, die das Modell noch nicht kannte (sonst an den Lerndaten)
+    err_idle_unseen: bool = False
+    err_heat_unseen: bool = False
     # Ventilkennlinie: gewichtete Summen der Ventilstellung je Stuetzstelle CURVE_DEV
     cv: list[float] = field(default_factory=lambda: [0.0] * len(CURVE_DEV))
     cw: list[float] = field(default_factory=lambda: [0.0] * len(CURVE_DEV))
@@ -251,7 +281,7 @@ class Learner:
             name: RoomStats.from_dict(value) for name, value in data.get("rooms", {}).items()
         }
         self.plant = PlantStats.from_dict(data.get("plant", {}))
-        self._walls: tuple[Any, dict[str, float]] = (None, {})  # (Stand, Wandtemperaturen)
+        self._walls: tuple[Any, dict[str, dict[str, float]]] = (None, {})  # (Stand, room_states)
         self._windows: dict[str, deque[RoomSample]] = {}
         self._offsets: dict[str, float] = {}  # zuletzt gesehener Offset je Raum
         self._outside: deque[tuple[datetime, float | None, float]] = deque(maxlen=COOL_WINDOW + 1)
@@ -274,6 +304,8 @@ class Learner:
         self.archive.merge(legacy)
         self.fit_state: dict[str, Any] | None = data.get("fit")
         self.compare_state: dict[str, Any] | None = data.get("compare")
+        # Pruefungen an unbekannten Stunden (ab 0.10): [{"t": Ende, "check": {Raum: Fehler}}]
+        self.unseen: list[dict[str, Any]] = list(data.get("unseen") or [])
         # Ein neuer Lerner rechnet schon nach dem aktuellen Modell
         self.model_version: int = data.get("model_version", 0) if data else MODEL_VERSION
         self._quiet_since: datetime | None = None  # seit wann kein Raum aufheizt (Ventile < VALVE_OPEN)
@@ -294,6 +326,7 @@ class Learner:
             "flow_version": FLOW_VERSION,
             "fit": self.fit_state,
             "compare": self.compare_state,
+            "unseen": self.unseen,
             "model_version": self.model_version,
             "sensor_changes": self.sensor_changes,
             "sensor_applied": self.sensor_applied,
@@ -321,33 +354,24 @@ class Learner:
     def _fitted(self, room: str) -> RoomParams | None:
         """Werte aus der gemeinsamen Anpassung, falls der Raum dabei war."""
         values = (self.fit_state or {}).get("values") or {}
-        keys = [f"{room}|{k}" for k in ("a", "b", "d", "w")]
-        if not all(k in values for k in keys):
+        params = _fitted_params(lambda key: values.get(f"{room}|{key}"))
+        if params is None:
             return None
-        a, b, d, w = (values[k] for k in keys)
         # Waermeaustausch nur, soweit die Messungen ihn sicher belegen (untere
         # 95-%-Grenze): sonst erklaert er Zufaelle, und die Planung verliesse
         # sich auf Waerme aus dem Nachbarraum, die es nicht gibt
-        k = values.get(f"{room}|k", 0.0)
         k_sigma = ((self.fit_state or {}).get("sigma") or {}).get(f"{room}|k")
         if k_sigma is not None:
-            k = max(0.0, k - Z_95 * k_sigma)
-        return RoomParams(
-            a=a,
-            b=b,
-            w=w,
-            d=d,
-            tau=values.get(f"{room}|tau", PRIOR_TAU),
-            sat=values.get(f"{room}|sat"),
-            gamma=values.get(f"{room}|gamma", 1.0),
-            k=k,
-            c=values.get(f"{room}|c", 0.0),
-            r=values.get(f"{room}|r", estimation.PRIOR_R),
-            m=values.get(f"{room}|m", 0.0),
-        )
+            params = replace(params, k=max(0.0, params.k - Z_95 * k_sigma))
+        return params
 
     def wall_temps(self) -> dict[str, float]:
-        """Geschaetzte Temperatur der Waende je Raum, jetzt (aus den letzten WALL_DAYS Tagen)."""
+        """Geschaetzte Temperatur der Waende je Raum, jetzt."""
+        return {room: state["wall"] for room, state in self.room_states().items()}
+
+    def room_states(self) -> dict[str, dict[str, float]]:
+        """Nicht messbarer Zustand je Raum, jetzt: Waende (wall), Waerme im Heizkoerper (heat)
+        und wie viel davon der Fuehler sieht (seen); aus den letzten WALL_DAYS Tagen."""
         last = self.archive.last
         if last is None:
             return {}
@@ -355,7 +379,7 @@ class Learner:
         if self._walls[0] != key:
             rows = self.archive.rows(last - WALL_DAYS * 86400)
             params = {room: p for room in self.rooms if (p := self._fitted(room)) is not None and p.c > 0}
-            self._walls = (key, estimation.wall_temps(rows, params, self.sensor_changes))
+            self._walls = (key, estimation.room_states(rows, params, self.sensor_changes))
         return self._walls[1]
 
     def _single_params(self, room: str, prior_minutes: float) -> RoomParams:
@@ -541,6 +565,10 @@ class Learner:
             fit[key] = {k: v for k, v in (fit.get(key) or {}).items() if k != room}
         fit["time"] = 0  # bald neu anpassen
         self.fit_state = fit
+        # Pruefungen am alten Fuehler sagen nichts ueber den neuen
+        self.unseen = [
+            {**item, "check": {k: v for k, v in item["check"].items() if k != room}} for item in self.unseen
+        ]
 
     def _sensor_sample(self, name: str, sample: RoomSample) -> RoomSample:
         """Beim ersten Messpunkt nach einem Wechsel die Einzelschaetzungen neu beginnen
@@ -686,7 +714,7 @@ class Learner:
         """Unsicherheit der angepassten Werte eines Raums (log bzw. Stunden bei d)."""
         values = (self.fit_state or {}).get("sigma") or {}
         result = {
-            k: values[f"{room}|{k}"] for k in ("a", "b", "d", "tau", "w", "sat", "gamma", "k", "c", "r", "m") if f"{room}|{k}" in values
+            k: values[f"{room}|{k}"] for k in (*estimation.ROOM_KEYS, "k") if f"{room}|{k}" in values
         }
         return result or None
 
@@ -726,21 +754,14 @@ class Learner:
         prior_mean: dict[estimation.Name, float] = {}
         for room in names:
             params = self._single_params(room, prior_minutes.get(room, 120.0))
-            for key in ("a", "d"):
-                prior_mean[(room, key)] = getattr(params, key)
-            # Einzelschaetzungen und Startwert fuer w gelten je Einheit
-            # Ventilstellung (proportional). Die Anpassung rechnet mit der
-            # saettigenden Kennlinie: an der Hoechstoeffnung dieselbe Leistung,
-            # also umrechnen (Saal, Hoechstoeffnung 48 %: sonst doppelter Bedarf
-            # und halbe Aufheizrate im Vorwissen)
+            prior_mean[(room, "a")] = params.a
+            # Startwert fuer w gilt je Einheit Ventilstellung (proportional): auf die Waerme
+            # eines Heizkoerpers an der Hoechstoeffnung umrechnen. Aufheizrate, Totzeit und
+            # Traegheit der Einzelschaetzungen beschreiben die Anzeige, nicht den Raum; dafuer
+            # gelten die Startwerte der Anpassung.
             top = top_opening(self.curve(room))
-            scale = top / max(RoomParams(sat=estimation.PRIOR_SAT, gamma=estimation.PRIOR_GAMMA).heat(top), 1e-6)
-            prior_mean[(room, "b")] = params.b * scale
-            prior_mean[(room, "tau")] = PRIOR_TAU
-            prior_mean[(room, "w")] = self._w_prior(room) * scale
-            prior_mean[(room, "sat")] = estimation.PRIOR_SAT
-            prior_mean[(room, "gamma")] = estimation.PRIOR_GAMMA
-            prior_mean[(room, "k")] = estimation.PRIOR_K
+            full = RoomParams(tau=estimation.PRIOR_TAU, flow=estimation.PRIOR_FLOW, gamma=estimation.PRIOR_GAMMA)
+            prior_mean[(room, "w")] = self._w_prior(room) * top / max(full.heat(top), 1e-6)
         prior_mean[(None, "e_buf")] = PlantParams().e_buf
         fitted_values = (self.fit_state or {}).get("values") or {}
         start = {_name(key): value for key, value in fitted_values.items()} or None
@@ -763,6 +784,61 @@ class Learner:
                 and item.get("wechsel") == self.sensor_changes.get(room)
             },
         )
+
+    def prepare_unseen(
+        self,
+        now: datetime,
+        plant_base: PlantParams,
+        prior_minutes: dict[str, float],
+        groups: dict[str, str] | None = None,
+        days: float = FIT_WINDOW_DAYS,
+    ) -> dict[str, Any] | None:
+        """Eingaben fuer die Pruefung an Stunden, die das Modell noch nicht kannte.
+
+        Normal: die bisherigen Werte an den Messpunkten seit der letzten Anpassung. Gibt es noch
+        keine Pruefung (neues Modell), einmal eine eigene Anpassung ohne die letzten
+        COMPARE_TEST_DAYS Tage, geprueft an diesen.
+        """
+        first, last = self.archive.first, self.archive.last
+        if first is None or last is None:
+            return None
+        fit = self.fit_state or {}
+        if self.unseen:
+            if not fit.get("values") or fit.get("end") is None or last - fit["end"] < 2 * 3600:
+                return None
+            since, source = fit["end"] + 1, {"values": {_name(k): v for k, v in fit["values"].items()}}
+        else:
+            since = last - COMPARE_TEST_DAYS * 86400
+            if (since - first) / 86400 < COMPARE_WINDOWS[0] - 0.5:
+                return None
+            source = {"fit": self.prepare_fit(now, plant_base, prior_minutes, groups, days=days, until=since)}
+        test = self.prepare_fit(
+            now, plant_base, prior_minutes, groups, days=(last - since) / 86400 + WALL_DAYS, until=last + 1
+        )
+        return {**source, "test": test, "since": since, "until": last}
+
+    def run_unseen(self, data: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Pruefung rechnen (ohne den Learner zu veraendern); Ergebnis fuer apply_fit."""
+        if data is None:
+            return None
+        values = data.get("values")
+        if values is None:
+            fitted = estimation.fit(data["fit"])
+            if fitted is None:
+                return None
+            values = fitted.values
+        return {"t": data["until"], "check": estimation.evaluate(data["test"], values, data["since"])}
+
+    def unseen_error(self, room: str | None, kind: str) -> tuple[float | None, int]:
+        """Mittlerer Fehler ("idle" oder "heat") an unbekannten Stunden und Zahl der Vorhersagen;
+        room None = alle Raeume zusammen."""
+        total, count = 0.0, 0
+        for item in self.unseen:
+            for name, check in item["check"].items():
+                if room in (None, name) and check.get(kind) is not None:
+                    total += check[kind] * check[f"{kind}_n"]
+                    count += check[f"{kind}_n"]
+        return (round(total / count, 3) if count else None), count
 
     def _sensor_methods(self, data: estimation.FitInput) -> dict[str, dict[str, Any]]:
         """Je Raum mit Fuehlerwechsel im Fenster: wie die alten Messwerte zaehlen.
@@ -800,20 +876,7 @@ class Learner:
         spread = {}
 
         def fitted(room: str) -> RoomParams:
-            return RoomParams(
-                a=result.values[(room, "a")],
-                b=result.values[(room, "b")],
-                w=result.values[(room, "w")],
-                d=result.values[(room, "d")],
-                tau=result.values[(room, "tau")],
-                curve=curves[room],
-                sat=result.values.get((room, "sat")),
-                gamma=result.values.get((room, "gamma"), 1.0),
-                k=result.values.get((room, "k"), 0.0),
-                c=result.values.get((room, "c"), 0.0),
-                r=result.values.get((room, "r"), estimation.PRIOR_R),
-                m=result.values.get((room, "m"), 0.0),
-            )
+            return _fitted_params(lambda key: result.values.get((room, key)), curves[room])
 
         for room in curves:
             params = fitted(room)
@@ -928,17 +991,27 @@ class Learner:
             "bestes_fenster_tage": best["tage"] if best else None,
         }
 
-    def apply_fit(self, state: dict[str, Any]) -> None:
-        """Ergebnis uebernehmen.
+    def apply_fit(self, state: dict[str, Any], unseen: dict[str, Any] | None = None) -> None:
+        """Ergebnis uebernehmen, dazu die Pruefung an unbekannten Stunden (run_unseen).
 
         Die Messpunkte bleiben im Archiv: die naechste Anpassung rechnet
         wieder ueber das ganze Fenster.
         """
         self.fit_state = state
+        if unseen is not None:
+            self.unseen = [x for x in self.unseen if x["t"] > unseen["t"] - UNSEEN_DAYS * 86400] + [unseen]
         for room, check in (state.get("check") or {}).items():
             stats = self.room_stats(room)
-            stats.err_idle, stats.err_idle_n = check.get("idle"), check.get("idle_n", 0)
-            stats.err_heat, stats.err_heat_n = check.get("heat"), check.get("heat_n", 0)
+            for kind, needed in (("idle", CALIBRATED_IDLE), ("heat", CALIBRATED_HEAT)):
+                # Was zaehlt, ist der Fehler an Stunden, die das Modell nicht kannte; solange es
+                # davon zu wenige gibt, der (guenstigere) an den Lerndaten
+                error, count = self.unseen_error(room, kind)
+                known = count < needed
+                if known:
+                    error, count = check.get(kind), check.get(f"{kind}_n", 0)
+                setattr(stats, f"err_{kind}", error)
+                setattr(stats, f"err_{kind}_n", count)
+                setattr(stats, f"err_{kind}_unseen", not known)
 
     def _curve_sample(self, name: str, stats: RoomStats, sample: RoomSample, now: datetime) -> None:
         """Ventilstellung zur Abweichung Soll minus Ist in die Kennlinie eintragen.

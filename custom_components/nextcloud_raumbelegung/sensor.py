@@ -15,7 +15,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from .const import CONF_STOKERCLOUD
-from .entity import StatusEntity, add_room_entities, boiler_device_info
+from .entity import StatusEntity, add_room_entities, boiler_device_info, checked_on
 from .physics import CURVE_DEV
 
 PROTOCOL_ROWS = 20
@@ -179,7 +179,13 @@ class RoomTemperatureSensor(StatusEntity, SensorEntity):
     def _extra(self) -> dict[str, Any] | None:
         # am Thermostat eingestellter Offset (K); "nicht lesbar", wenn er sich nicht lesen laesst
         offset = self._status.get("offset")
-        return {"thermostat_offset": "nicht lesbar" if offset is None else round(offset, 1)}
+        temp, more, full = (self._status.get(key) for key in ("temp", "probe_now", "probe"))
+        return {
+            "thermostat_offset": "nicht lesbar" if offset is None else round(offset, 1),
+            # Schaetzung des Modells: der Fuehler misst die Waerme des Heizkoerpers mit
+            "raumluft_geschaetzt": None if temp is None or more is None else round(temp - more, 1),
+            "fuehler_mehr_bei_voller_waerme_k": None if full is None else round(full, 1),
+        }
 
 
 class ThermostatOffsetSensor(StatusEntity, SensorEntity):
@@ -333,7 +339,7 @@ class DeadTimeSensor(StatusEntity, SensorEntity):
         return {
             "gemessene_heizbeginne": self._status.get("dead_events"),
             "unsicherheit_min": None if sigma is None else round(sigma * 60),
-            # Traegheit der Heizkoerper: Waerme kommt danach verzoegert an und wirkt nach
+            # Auskuehlzeit des abgesperrten Heizkoerpers: so lange wirkt er nach
             "traegheit_min": None if tau is None else round(tau * 60),
             "traegheit_unsicherheit_prozent": _spread(self._status, "tau"),
         }
@@ -365,6 +371,8 @@ class PredictionErrorSensor(StatusEntity, SensorEntity):
             "fehler_beim_heizen": round(heat, 2) if heat is not None else None,
             "fenster_ohne_heizen": status.get("err_idle_n"),
             "fenster_beim_heizen": status.get("err_heat_n"),
+            "geprueft_ohne_heizen": checked_on(status.get("err_idle_unseen")),
+            "geprueft_beim_heizen": checked_on(status.get("err_heat_unseen")),
         }
 
 
@@ -642,6 +650,7 @@ class ModelFitSensor(StatusEntity, SensorEntity):
             "archiv_tage": fit.get("archiv_tage"),
             "archiv_messpunkte": fit.get("archiv_messpunkte"),
             "fenstervergleich": fit.get("fenstervergleich"),
+            "fehler_an_unbekannten_stunden": fit.get("unbekannte_stunden"),
             "pufferreserve_unsicherheit_prozent": fit.get("e_buf_spread"),
             "raeume": fit.get("rooms"),
             "grenzen": fit.get("grenzen"),

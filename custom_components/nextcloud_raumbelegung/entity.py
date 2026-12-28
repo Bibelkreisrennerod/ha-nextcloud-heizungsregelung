@@ -108,3 +108,8 @@ class StatusEntity(Explained, Entity):
         self.async_on_remove(
             async_dispatcher_connect(self.hass, signal_status(self._entry), self.async_write_ha_state)
         )
+
+
+def checked_on(unseen: bool | None) -> str:
+    """Woran ein Vorhersagefehler gemessen ist."""
+    return "Stunden, die das Modell nicht kannte" if unseen else "Lerndaten (zu günstig)"

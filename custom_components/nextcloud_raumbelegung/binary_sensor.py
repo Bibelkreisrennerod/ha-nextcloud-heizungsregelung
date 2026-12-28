@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
-from .entity import StatusEntity, add_room_entities
+from .entity import StatusEntity, add_room_entities, checked_on
 from .learning import CALIBRATED_ERROR, CALIBRATED_HEAT_ERROR
 
 
@@ -129,6 +129,8 @@ class ModelCalibrated(StatusEntity, BinarySensorEntity):
             "grenze_beim_heizen": CALIBRATED_HEAT_ERROR,
             "fenster_ohne_heizen": status.get("err_idle_n"),
             "fenster_beim_heizen": status.get("err_heat_n"),
+            "geprueft_ohne_heizen": checked_on(status.get("err_idle_unseen")),
+            "geprueft_beim_heizen": checked_on(status.get("err_heat_unseen")),
             # Leer, wenn kalibriert; sonst je nicht erfuellte Bedingung ein Satz
             "fehlt_noch": status.get("calibration_gaps") or [],
         }
