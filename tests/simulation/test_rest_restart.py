@@ -55,4 +55,13 @@ async def main():
     await c._async_on_shutdown(None); stubs.NOW[0]+=timedelta(minutes=2); c=await start(hass)
     await ticks(hass,c,30); check("Aufheizen vor dem Neustart, zu frueh:",running(c),False)
     await ticks(hass,c,45); check("  90 min nach dem Aufheizen gestartet:",running(c),True)
+def relearn():
+    """Neulernen aus der Historie: ein Ventil, das seit 20 h auf 0 % steht, unterbricht die Ruhe nicht."""
+    H=importlib.import_module("nextcloud_raumbelegung.history"); L=importlib.import_module("nextcloud_raumbelegung.learning"); P=importlib.import_module("nextcloud_raumbelegung.physics")
+    end=datetime(2026,12,28,22,0,tzinfo=timezone.utc); start=end-timedelta(hours=24)
+    every=[start+timedelta(minutes=5*i) for i in range(289)]
+    room=H.RoomSeries(temps=[[(t,11.0-0.1*(i%2)) for i,t in enumerate(every)]],targets=[[(t,12.0) for t in every]],valves=[[(start,19.0),(start+timedelta(hours=4),0.0)]])
+    lr=L.Learner(); H.replay(lr,{"Saal":room},[(t,5.0) for t in every],[],start,end,{"Saal":120.0},P.PlantParams())
+    check("Neulernen, Ventil seit 20 h zu: Ruhe seit mindestens 19 h",lr.quiet_for(end)>=timedelta(hours=19),True)
+relearn()
 asyncio.run(main()); sys.exit(1 if failed else 0)
