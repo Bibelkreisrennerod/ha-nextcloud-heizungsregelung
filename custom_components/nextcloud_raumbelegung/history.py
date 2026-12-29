@@ -137,7 +137,10 @@ def replay(
             measured = opening is not None
             if opening is not None:
                 opening = min(max(opening / 100.0, 0.0), 1.0)
-            elif target is not None:
+            elif target is not None and all(c.when is None for c in valves):
+                # Kein Ventil hat je gemeldet: Kennlinie. Ein lange unveraendertes Ventil bleibt
+                # unbekannt; geschaetzt gaelte ein geschlossenes sonst als offen und die Ruhezeit
+                # vor einem Kalibrierlauf begaenne neu (28.12.2026, Sonntagsschulraum)
                 opening = valve(target, temp, learner.curve(name))
             forced = any((c.at(moment) or 0.0) > 0.5 for c in boosts)
             # Nach einem Fuehlerwechsel gilt der Offset des alten Fuehlers nicht weiter

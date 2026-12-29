@@ -99,10 +99,17 @@ async def main(mode):
         # gespeicherter Stand von 0.6: schon aus der Historie gelernt, Lerner ohne model_version,
         # mit davongelaufenen Werten und einer alten Fehlerschaetzung
         old=L.Learner(); old.room_stats("Saal").err_heat=6.2; old.room_stats("Saal").err_heat_n=99
-        old.fit_state={"time":0,"values":{"Saal|a":0.1,"Saal|b":49.0,"Saal|d":0.0,"Saal|w":2.3}}
+        old.fit_state={"time":0,"values":{"Saal|a":0.1,"Saal|b":49.0,"Saal|d":0.0,"Saal|w":2.3,"Saal|sat":0.2,"Saal|c":0.1}}
         data=old.to_dict(); data.pop("model_version")
+        t0=stubs.NOW[0].timestamp()-6*3600  # Messpunkte bis eben, wie im gespeicherten Archiv
+        data["rows"]=[{"t":t0+300*i,"o":3.0,"f":None,"p":0.0,"w":60.0,"r":{r:[14.0,0.05,14.0,0.0] for r in ROOMS}} for i in range(71)]
         stubs.Store.DATA["nextcloud_raumbelegung.e1"]={"history":{},"learner":data,"bootstrapped":True}
     await c.async_start()
+    if mode=="upgrade":
+        # Takte zwischen Start und Neulernen: die Werte des alten Modells passen nicht zum neuen
+        await minutes(2)
+        print("Takte vor dem Neulernen ohne Fehler:","tick" not in c._watching)
+        if "tick" in c._watching: raise SystemExit(1)
     for cb in list(stubs.CALL_LATER): await cb(stubs.NOW[0])
     if mode=="history":
         for r in ROOMS:

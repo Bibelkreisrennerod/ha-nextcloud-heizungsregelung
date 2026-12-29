@@ -138,9 +138,12 @@ Z_95 = 1.65  # einseitiges 95-%-Quantil der Normalverteilung
 
 
 def _fitted_params(values: Any, curve: tuple[float, ...] | None = None) -> RoomParams | None:
-    """RoomParams aus angepassten Werten; values(Groesse) -> Wert oder None."""
-    a, b, d, w = (values(key) for key in ("a", "b", "d", "w"))
-    if None in (a, b, d, w):
+    """RoomParams aus angepassten Werten; values(Groesse) -> Wert oder None.
+
+    Ohne flow stammen sie aus einem Modell vor 0.10 (gleich nach einem Update, bis neu
+    gelernt ist): dann gelten die Einzelschaetzungen."""
+    a, b, d, w, flow = (values(key) for key in ("a", "b", "d", "w", "flow"))
+    if None in (a, b, d, w, flow):
         return None
 
     def get(key: str, default: Any) -> Any:
@@ -151,7 +154,7 @@ def _fitted_params(values: Any, curve: tuple[float, ...] | None = None) -> RoomP
         a=a, b=b, w=w, d=d,
         curve=curve,
         tau=get("tau", PRIOR_TAU),
-        flow=values("flow"),
+        flow=flow,
         gamma=get("gamma", 1.0),
         k=get("k", 0.0),
         c=get("c", 0.0),

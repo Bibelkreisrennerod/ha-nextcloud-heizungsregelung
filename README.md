@@ -10,7 +10,7 @@ Raum (`CUTYPE=ROOM`). Die eingebaute CalDAV-Integration von Home Assistant
 gibt diese Information nicht weiter, deshalb fragt diese Integration
 Nextcloud direkt ab.
 
-> Stand: Version 0.10.0. Modell, Lernen und Planung sind mit Simulationen
+> Stand: Version 0.10.1. Modell, Lernen und Planung sind mit Simulationen
 > getestet, der Betrieb mit echten Thermostaten steht noch aus.
 
 ## Was die Steuerung macht
@@ -77,6 +77,10 @@ Nextcloud direkt ab.
   Attribut an den Sensoren und bestimmt den Sicherheitszuschlag
   (95 % der Aufheizdauern). Die Rechnung läuft im Hintergrund und dauert
   für einen Tag unter einer Sekunde.
+- **0.10.1:** Nach einem Update mit neuem Modell bricht der Steuerungstakt nicht mehr
+  ab, bis neu gelernt ist (28.12.2026: zwei Takte). Beim Lernen aus der Historie
+  gilt ein Ventil, das über 12 h nichts Neues gemeldet hat, als unbekannt statt als
+  geschätzt offen; die Ruhezeit vor einem Kalibrierlauf läuft dadurch weiter.
 - **Ab 0.10.0: Heizkörper als Wärmespeicher, Fühler am Heizkörper**
   - **Heizkörper:** Bei offenem Ventil ist ein Heizkörper in Minuten heiß,
     abgesperrt wirkt er ein bis zwei Stunden nach. Bisher rechnete das Modell in
