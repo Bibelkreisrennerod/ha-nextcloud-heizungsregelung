@@ -30,6 +30,8 @@ MAGIC_OLD = b"NRA1"  # bis 0.8, ohne Speicherfuehler ("w")
 SLOT = 300  # s: ein Messpunkt je 5-Minuten-Raster (Dubletten aus Historie und Live-Betrieb)
 MISSING = -32768
 # Aufloesung je Feld (Wert = Zahl / Faktor) und Rundung beim Lesen
+POWER_MIN_ROWS = 72  # 6 h laufender Kessel, vorher ist die Volllast nicht bekannt
+POWER_EVERY = 144  # alle 12 h neu bestimmen
 PLANT_FIELDS = (("o", 10, 1), ("f", 10, 1), ("p", 1000, 3), ("w", 10, 1))
 ROOM_FIELDS = ((100, 2), (1000, 3), (10, 1), (100, 2))  # Temperatur, Ventil, Sollwert, Offset
 
@@ -56,6 +58,7 @@ class RowArchive:
         self._t = array("d")
         self._plant = {key: array("h") for key, _, _ in PLANT_FIELDS}
         self._rooms: dict[str, list[array]] = {}
+        self._power: tuple[int, float | None] | None = None  # boiler_power: (Laenge, Wert)
 
     # ------------------------------------------------------------- Zugriff
 
@@ -72,6 +75,16 @@ class RowArchive:
 
     def days(self) -> float:
         return 0.0 if len(self._t) < 2 else (self._t[-1] - self._t[0]) / 86400
+
+    def boiler_power(self) -> float | None:
+        """Kesselleistung unter Volllast (Anteil der Nennleistung): 95-%-Quantil der Messpunkte
+        mit laufendem Kessel; None, solange er weniger als POWER_MIN_ROWS davon gibt."""
+        with self._lock:
+            if self._power is None or len(self._t) - self._power[0] >= POWER_EVERY or len(self._t) < self._power[0]:
+                running = sorted(p for p in self._plant["p"] if p != MISSING and p >= 20)
+                value = running[int(0.95 * (len(running) - 1))] / 1000 if len(running) >= POWER_MIN_ROWS else None
+                self._power = (len(self._t), value)
+            return self._power[1]
 
     def count_since(self, since: float) -> int:
         with self._lock:

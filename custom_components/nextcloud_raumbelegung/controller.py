@@ -2323,6 +2323,7 @@ class HeatingController:
             "puffer_reserve": None if self.gauge is None or plant.e_buf <= 0 else self.gauge.e / plant.e_buf,
             "puffer_kapazitaet_h": plant.e_buf,
             "kessel_kw": plant.p_max_kw,
+            "kessel_volllast": self.learner.archive.boiler_power(),
             "anlaufzeit_h": plant.t_start,
             "puffer_gemessen": self.learner.plant.e_w >= 1.0,
             "auswertungen": self.learner.plant.episodes,

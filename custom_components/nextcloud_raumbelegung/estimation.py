@@ -189,6 +189,7 @@ class FitInput:
     start: dict[Name, float] | None = None  # Startwerte (letzte Anpassung), nur fuer schnellere Rechnung
     tops: dict[str, float] = field(default_factory=dict)  # Hoechstoeffnung je Raum (Schwelle "heizt")
     changes: dict[str, float] = field(default_factory=dict)  # Raum -> Zeit des letzten Fuehlerwechsels (Sekunden)
+    power: float = 1.0  # Kesselleistung unter Volllast (Anteil der Nennleistung)
     translate: set[str] = field(default_factory=set)  # Raeume, deren alte Messwerte umgerechnet werden (sonst: nur Ruhephasen)
 
 
@@ -427,7 +428,7 @@ class _Model:
 
         Fuer die Raeume gilt der gemessene Mangel im Puffer, wo es ihn gibt; soweit der
         Kessel liefert, deckt er davon seinen Anteil am Bedarf der offenen Heizkoerper."""
-        plant = PlantParams(e_buf=e_buf, t_start=self.data.t_start)
+        plant = PlantParams(e_buf=e_buf, t_start=self.data.t_start, power=self.data.power)
         state = PlantState(e_buf)
         loads = [(params.w, params.m, heats[room]) for room, params in rooms.items()]
         modelled, used = [], []
@@ -1054,7 +1055,7 @@ def _simulate_run(
         if step * STEP_H < RUN_RECORD_H or after:
             rows.append(
                 {
-                    "t": len(rows) * STEP_H * 3600, "o": outside, "p": 1.0 if on else 0.0, "lack": lack,
+                    "t": len(rows) * STEP_H * 3600, "o": outside, "p": plant.power if on else 0.0, "lack": lack,
                     "r": {r: [shown[r], valves[r], None] for r in rooms},
                 }
             )
@@ -1075,6 +1076,7 @@ def rank_experiments(
     others: float = 10.0,
     start: float = 14.0,
     groups: dict[str, str] | None = None,
+    power: float = 1.0,
 ) -> list[dict[str, Any]]:
     """Moegliche Testlaeufe nach Informationsgewinn ordnen (D-optimal).
 
@@ -1094,7 +1096,7 @@ def rank_experiments(
     model = _Model(FitInput([], {}, None, t_start), names)
     rooms, e_buf = model.params(vector)
     rooms = {room: replace(params, curve=curves.get(room)) for room, params in rooms.items()}
-    plant = PlantParams(e_buf=e_buf, t_start=t_start)
+    plant = PlantParams(e_buf=e_buf, t_start=t_start, power=power)
     tops = {room: max(max(params.curve or (1.0,)), 0.1) for room, params in rooms.items()}
     scale = (SIGMA_ASSUMED / max(SIGMA_MIN, result.rms)) ** 2 / CORRELATION
     ranked = []

@@ -430,6 +430,11 @@ class Learner:
         at_top = PRIOR_W_SINGLE if valves <= 1 else PRIOR_W_PER_VALVE * valves
         return at_top / top_opening(self.curve(room))
 
+    def _power(self, default: float = 1.0) -> float:
+        """Kesselleistung unter Volllast (Anteil der Nennleistung), gemessen; sonst default."""
+        measured = self.archive.boiler_power()
+        return default if measured is None else min(max(measured, 0.1), 1.5)
+
     def plant_params(self, base: PlantParams) -> PlantParams:
         e_buf = (self.plant.e_sum + LAMBDA_E * base.e_buf) / (self.plant.e_w + LAMBDA_E)
         fitted = ((self.fit_state or {}).get("values") or {}).get("|e_buf")
@@ -440,6 +445,7 @@ class Learner:
             e_buf=min(max(e_buf, 0.05), 5.0),
             t_start=min(max(t_start, 0.0), 2.0),
             p_max_kw=self.plant.p_max_kw or base.p_max_kw,
+            power=self._power(base.power),
         )
 
     def safety(self, room: str) -> float:
@@ -733,7 +739,10 @@ class Learner:
             return False
         if self.quiet_for(now) < FIT_QUIET:
             return False
-        last = (self.fit_state or {}).get("time")
+        fit = self.fit_state or {}
+        last = fit.get("time")
+        if abs(fit.get("power", 1.0) - self._power()) > 0.05:
+            return True  # Dauer und Rangfolge der Testlaeufe gelten fuer eine andere Kesselleistung
         return last is None or now.timestamp() - last >= FIT_EVERY.total_seconds()
 
     def prepare_fit(
@@ -786,6 +795,7 @@ class Learner:
                 if item.get("verfahren") == "umgerechnet"
                 and item.get("wechsel") == self.sensor_changes.get(room)
             },
+            power=self._power(),
         )
 
     def prepare_unseen(
@@ -875,7 +885,7 @@ class Learner:
         if result is None:
             return None
         curves = {room: self.curve(room) for room, _ in result.names if room is not None}
-        plant = PlantParams(e_buf=result.values[(None, "e_buf")], t_start=data.t_start)
+        plant = PlantParams(e_buf=result.values[(None, "e_buf")], t_start=data.t_start, power=data.power)
         spread = {}
 
         def fitted(room: str) -> RoomParams:
@@ -897,8 +907,10 @@ class Learner:
             estimation.candidates_for(fitted_rooms),
             outside if outside is not None else 0.0,
             groups=data.groups,
+            power=data.power,
         )
         return {
+            "power": data.power,
             "time": now.timestamp(),
             "values": {_key(name): round(value, 5) for name, value in result.values.items()},
             "sigma": {_key(name): round(value, 4) for name, value in result.sigma.items()},
@@ -1261,7 +1273,7 @@ class Learner:
             weights = {
                 name: params[name].w * (scale if name in scaled else 1.0) for name in params
             }
-            state_params = PlantParams(e_buf=e_buf, t_start=t_start)
+            state_params = PlantParams(e_buf=e_buf, t_start=t_start, power=self._power())
             state = PlantState(e_buf * min(max(episode["buffer"], 0.0), 1.0))
             if boiler_on:
                 state.boiler_on, state.on_for = True, t_start

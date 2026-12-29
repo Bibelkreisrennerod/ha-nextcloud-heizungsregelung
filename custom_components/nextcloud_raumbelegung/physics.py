@@ -201,6 +201,8 @@ class PlantParams:
     e_buf: float = 0.6  # Kessel-Stunden
     t_start: float = 0.33  # Anlaufzeit des Kessels in h
     p_max_kw: float = 30.0  # Dauerleistung in kW (nur fuer die Anzeige)
+    # So viel davon liefert der Kessel unter Volllast wirklich (aus der gemessenen Leistung)
+    power: float = 1.0
 
 
 @dataclass
@@ -277,7 +279,8 @@ def plant_step(
     """Kessel und Puffer um dt Stunden fortschreiben.
 
     measured: tatsaechliche Kesselleistung (Anteil der Nennleistung, StokerCloud);
-    ohne sie springt der Kessel im Modell an, wenn der Puffer unter 90 % faellt.
+    ohne sie springt der Kessel im Modell an, wenn der Puffer unter 90 % faellt,
+    und liefert plant.power.
     Liefert (gelieferte Leistung, Versorgungsanteil 0..1) und veraendert state.
     """
     if plant.e_buf <= 0:
@@ -291,7 +294,7 @@ def plant_step(
         if not state.boiler_on and state.e < 0.9 * plant.e_buf:
             state.boiler_on = True
             state.on_for = 0.0
-        boiler = 1.0 if state.boiler_on and state.on_for >= plant.t_start else 0.0
+        boiler = plant.power if state.boiler_on and state.on_for >= plant.t_start else 0.0
     # Je leerer der Puffer, desto kaelter der Vorlauf: im unteren Viertel
     # deckt er die Luecke zum Kessel nur noch anteilig.
     quality = min(max(state.e / (0.25 * plant.e_buf), 0.0), 1.0) if plant.e_buf > 0 else 0.0
@@ -303,7 +306,7 @@ def plant_step(
     state.e = min(max(state.e + (boiler - supply) * dt, 0.0), plant.e_buf)
     if state.boiler_on:
         state.on_for += dt
-        if measured is None and state.e >= plant.e_buf - 1e-9 and demand < 1.0:
+        if measured is None and state.e >= plant.e_buf - 1e-9 and demand < plant.power:
             state.boiler_on = False
     return supply, share
 
@@ -481,8 +484,9 @@ def _b_for(
     tau: float = 0.0,
     gamma: float = 1.0,
     sat: float | None = None,
+    power: float = 1.0,
 ) -> float:
-    plant = PlantParams(e_buf=e_buf, t_start=t_start)
+    plant = PlantParams(e_buf=e_buf, t_start=t_start, power=power)
     low, high = 0.05, 200.0
     for _ in range(40):
         mid = (low + high) / 2
@@ -524,4 +528,5 @@ def b_for_minutes(
         round(tau, 2),
         round(gamma, 2),
         None if sat is None else round(sat, 3),
+        round(plant.power, 2),
     )

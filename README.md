@@ -10,7 +10,7 @@ Raum (`CUTYPE=ROOM`). Die eingebaute CalDAV-Integration von Home Assistant
 gibt diese Information nicht weiter, deshalb fragt diese Integration
 Nextcloud direkt ab.
 
-> Stand: Version 0.10.1. Modell, Lernen und Planung sind mit Simulationen
+> Stand: Version 0.10.2. Modell, Lernen und Planung sind mit Simulationen
 > getestet, der Betrieb mit echten Thermostaten steht noch aus.
 
 ## Was die Steuerung macht
@@ -77,6 +77,10 @@ Nextcloud direkt ab.
   Attribut an den Sensoren und bestimmt den Sicherheitszuschlag
   (95 % der Aufheizdauern). Die Rechnung läuft im Hintergrund und dauert
   für einen Tag unter einer Sekunde.
+- **0.10.2:** Planung, Aufheizdauer und Testlauf-Empfehlung rechnen mit der gemessenen
+  Volllast des Kessels statt mit der Nennleistung (95-%-Quantil bei laufendem Kessel,
+  ab 6 h Messung; Dezember 2026: 75 %, nie mehr). Der Lauf vom 28./29.12. dauerte
+  7,4 h, geschätzt waren mit 100 % 2,9 h, mit 75 % 10,8 h.
 - **0.10.1:** Nach einem Update mit neuem Modell bricht der Steuerungstakt nicht mehr
   ab, bis neu gelernt ist (28.12.2026: zwei Takte). Beim Lernen aus der Historie
   gilt ein Ventil, das über 12 h nichts Neues gemeldet hat, als unbekannt statt als

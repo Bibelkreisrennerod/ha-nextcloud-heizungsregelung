@@ -489,6 +489,10 @@ class BoilerRatedSensor(BoilerEntity, SensorEntity):
     def native_value(self) -> float | None:
         return self._status.get("kessel_kw")
 
+    def _extra(self) -> dict[str, Any] | None:
+        power = self._status.get("kessel_volllast")
+        return {"gemessene_volllast_prozent": None if power is None else round(100 * power)}
+
 
 class BoilerStartupSensor(BoilerEntity, SensorEntity):
     """Anlaufzeit des Kessels bis zur vollen Leistung."""
