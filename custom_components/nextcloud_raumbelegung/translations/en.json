@@ -20,9 +20,36 @@
           "calendars": "Calendars"
         }
       },
-      "reconfigure": {
+      "change_calendars": {
         "title": "Change calendars",
         "description": "Calendars visible to user {user}. If one is missing, share it with this user in Nextcloud first. Learned values and settings are kept.",
+        "data": {
+          "calendars": "Calendars"
+        }
+      },
+      "reconfigure": {
+        "title": "Change Nextcloud",
+        "description": "Learned values and settings are kept in both cases.",
+        "menu_options": {
+          "change_calendars": "Select calendars",
+          "change_account": "Different account or Nextcloud"
+        }
+      },
+      "change_account": {
+        "title": "Different account",
+        "description": "Access to the new Nextcloud. Learned values and settings are kept; events of the previous account no longer apply.",
+        "data": {
+          "url": "Nextcloud address",
+          "username": "Username",
+          "password": "App password"
+        },
+        "data_description": {
+          "url": "For example https://cloud.example.org"
+        }
+      },
+      "account_calendars": {
+        "title": "Select calendars",
+        "description": "Room bookings are read from these calendars. Delegated calendars show the owner in brackets.",
         "data": {
           "calendars": "Calendars"
         }
@@ -37,7 +64,7 @@
     },
     "abort": {
       "already_configured": "This Nextcloud is already set up with this user.",
-      "reconfigure_successful": "Calendar selection saved.",
+      "reconfigure_successful": "Change saved.",
       "invalid_auth": "Username or app password no longer valid.",
       "cannot_connect": "Nextcloud cannot be reached."
     }
