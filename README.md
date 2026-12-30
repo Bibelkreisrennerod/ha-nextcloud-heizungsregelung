@@ -10,7 +10,7 @@ Raum (`CUTYPE=ROOM`). Die eingebaute CalDAV-Integration von Home Assistant
 gibt diese Information nicht weiter, deshalb fragt diese Integration
 Nextcloud direkt ab.
 
-> Stand: Version 0.10.3. Modell, Lernen und Planung sind mit Simulationen
+> Stand: Version 0.10.4. Modell, Lernen und Planung sind mit Simulationen
 > getestet, der Betrieb mit echten Thermostaten steht noch aus.
 
 ## Was die Steuerung macht
@@ -77,6 +77,8 @@ Nextcloud direkt ab.
   Attribut an den Sensoren und bestimmt den Sicherheitszuschlag
   (95 % der Aufheizdauern). Die Rechnung läuft im Hintergrund und dauert
   für einen Tag unter einer Sekunde.
+- **0.10.4:** „Neu konfigurieren“ kann auch das Konto wechseln (andere Nextcloud oder
+  anderer Benutzer). Gelernte Werte, Einstellungen und Messpunkte bleiben erhalten.
 - **0.10.3: Laufdauer und Pünktlichkeit**
   - Bei jeder Anpassung spielt die Steuerung die letzten gemessenen Aufheizphasen im
     Modell nach (`replay.py`) und lernt daraus, wie viel Wärme die Räume ziehen, wie

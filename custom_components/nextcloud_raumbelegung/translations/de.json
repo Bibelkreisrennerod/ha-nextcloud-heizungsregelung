@@ -20,9 +20,36 @@
           "calendars": "Kalender"
         }
       },
-      "reconfigure": {
+      "change_calendars": {
         "title": "Kalender ändern",
         "description": "Kalender, die der Benutzer {user} sehen kann. Fehlt ein Kalender, muss er in Nextcloud zuerst für diesen Benutzer freigegeben werden. Gelernte Werte und Einstellungen bleiben erhalten.",
+        "data": {
+          "calendars": "Kalender"
+        }
+      },
+      "reconfigure": {
+        "title": "Nextcloud ändern",
+        "description": "Gelernte Werte und Einstellungen bleiben in beiden Fällen erhalten.",
+        "menu_options": {
+          "change_calendars": "Kalender auswählen",
+          "change_account": "Anderes Konto oder andere Nextcloud"
+        }
+      },
+      "change_account": {
+        "title": "Anderes Konto",
+        "description": "Zugang zur neuen Nextcloud. Gelernte Werte und Einstellungen bleiben erhalten, die Termine des bisherigen Kontos gelten danach nicht mehr.",
+        "data": {
+          "url": "Adresse der Nextcloud",
+          "username": "Benutzername",
+          "password": "App-Passwort"
+        },
+        "data_description": {
+          "url": "Zum Beispiel https://cloud.example.org"
+        }
+      },
+      "account_calendars": {
+        "title": "Kalender auswählen",
+        "description": "Aus diesen Kalendern werden die Raumbuchungen gelesen. Übertragene Kalender tragen den Namen des Besitzers in Klammern.",
         "data": {
           "calendars": "Kalender"
         }
@@ -37,7 +64,7 @@
     },
     "abort": {
       "already_configured": "Diese Nextcloud ist mit diesem Benutzer bereits eingerichtet.",
-      "reconfigure_successful": "Kalenderauswahl gespeichert.",
+      "reconfigure_successful": "Änderung gespeichert.",
       "invalid_auth": "Benutzername oder App-Passwort stimmt nicht mehr.",
       "cannot_connect": "Nextcloud ist nicht erreichbar."
     }
