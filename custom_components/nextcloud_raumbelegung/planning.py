@@ -204,6 +204,7 @@ def simulate(
     # Raumluft: angezeigte Temperatur ohne die Waerme, die der Fuehler vom Heizkoerper sieht
     temps = [r.temp - radiator.shown for r, radiator in zip(rooms, radiators)]
     walls = [t if r.wall is None else r.wall for r, t in zip(rooms, temps)]
+    positions = [r.valve or 0.0 for r in rooms]
     reach: dict[str, datetime | None] = {r.name: None for r in rooms}
     peak = {r.name: r.temp for r in rooms}
     energy = 0.0
@@ -219,7 +220,8 @@ def simulate(
             valve(s, t + radiator.shown, p.curve, hold_opening(p, t, out, x))
             for s, t, p, x, radiator in zip(setpoints, temps, params, exchanges, radiators)
         ]
-        demands = [(p.demand(v), p.m) for p, v in zip(params, valves)]
+        positions = valves = [plant.follow(u, v, STEP_H) for u, v in zip(positions, valves)]
+        demands = [(plant.demand(p, v, t), p.m) for p, v, t in zip(params, valves, temps)]
         supply, share = plant_step(sum(d for d, _ in demands), plant, state, STEP_H)
         lack = shortage(demands, share)
         walls = [wall_step(w, t, p, STEP_H) for w, t, p in zip(walls, temps, params)]

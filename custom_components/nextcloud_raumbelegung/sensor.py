@@ -634,7 +634,7 @@ class ModelFitSensor(StatusEntity, SensorEntity):
     _attr_suggested_display_precision = 2
     _attr_icon = "mdi:chart-bell-curve"
     _unrecorded_attributes = frozenset(
-        {"raeume", "pufferreserve_unsicherheit_prozent", "grenzen", "tueren", "fenstervergleich"}
+        {"nachgespielte_aufheizphasen", "raeume", "pufferreserve_unsicherheit_prozent", "grenzen", "tueren", "fenstervergleich"}
     )
 
     @property
@@ -655,6 +655,7 @@ class ModelFitSensor(StatusEntity, SensorEntity):
             "archiv_messpunkte": fit.get("archiv_messpunkte"),
             "fenstervergleich": fit.get("fenstervergleich"),
             "fehler_an_unbekannten_stunden": fit.get("unbekannte_stunden"),
+            "nachgespielte_aufheizphasen": fit.get("nachgespielt"),
             "pufferreserve_unsicherheit_prozent": fit.get("e_buf_spread"),
             "raeume": fit.get("rooms"),
             "grenzen": fit.get("grenzen"),

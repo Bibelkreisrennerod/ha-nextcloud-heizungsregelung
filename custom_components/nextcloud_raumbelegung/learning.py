@@ -51,7 +51,7 @@ from datetime import UTC, datetime, timedelta
 import math
 from typing import Any
 
-from . import estimation
+from . import estimation, replay
 from .archive import ARCHIVE_DAYS, RowArchive
 
 from .physics import (
@@ -131,6 +131,7 @@ FIT_WINDOW_DAYS = 30  # Fenster der gemeinsamen Anpassung (Einstellung "Anpassun
 COMPARE_WINDOWS = (7, 14, 30, 60, 90)  # Fenstervergleich: diese Laengen in Tagen
 COMPARE_TEST_DAYS = 3  # ... gepruefte an den letzten so vielen Tagen, die keines der Fenster enthaelt
 COMPARE_EVERY = timedelta(days=7)
+REPLAY_MIN = 3  # nachgespielte Aufheizphasen je Raum, ab denen ihre Dauer den Zuschlag bestimmt
 UNSEEN_DAYS = 14  # Vorhersagefehler: Mittel ueber die Pruefungen der letzten so vielen Tage
 WALL_DAYS = 5  # so lange wirkt der Verlauf in den Waenden nach (Zeitkonstante bis etwa 2 Tage)
 COMPARE_MIN_DAYS = COMPARE_WINDOWS[0] + COMPARE_TEST_DAYS
@@ -448,6 +449,21 @@ class Learner:
             power=self._power(base.power),
         )
 
+    def plan_plant(self, base: PlantParams) -> PlantParams:
+        """Kessel, Puffer und Ventile fuer Planung und Laufdauer: aus den nachgespielten
+        Aufheizphasen (replay.py), sonst wie in der Anpassung."""
+        plant = self.plant_params(base)
+        played = (self.fit_state or {}).get("replay") or {}
+        if "load" not in played:
+            return plant
+        return replace(
+            plant, load=played["load"], e_buf=played["e_buf"], valve_lag=played["valve_lag"],
+            soft=replay.SOFT, uptake=True,
+        )
+
+    def _curves(self) -> dict[str, tuple[float, ...]]:
+        return {room: self.curve(room) for room in self.rooms}
+
     def safety(self, room: str) -> float:
         """Sicherheitsfaktor auf die Aufheizdauer.
 
@@ -468,6 +484,10 @@ class Learner:
             value = min(max(max(empirical or 1.0, 1.0 + Z_95 * spread), 1.0), 2.0)
         else:
             value = SAFETY_UNCALIBRATED if empirical is None else min(max(empirical, 1.0), 2.0)
+        # So viel laenger als im Modell dauerten die nachgespielten Aufheizphasen (90-%-Quantil)
+        played = (((self.fit_state or {}).get("replay") or {}).get("ratios") or {}).get(room) or []
+        if len(played) >= REPLAY_MIN:
+            value = max(value, min(sorted(played)[math.ceil(0.9 * len(played)) - 1], 2.0))
         # Die Unsicherheit der Werte sagt nichts darueber, ob das Modell den Raum
         # ueberhaupt trifft (bis 0.6 hatte z. B. Nebenraum (gross) 1,08 bei 6 K
         # Vorhersagefehler): unkalibriert immer mindestens SAFETY_UNCALIBRATED
@@ -741,8 +761,8 @@ class Learner:
             return False
         fit = self.fit_state or {}
         last = fit.get("time")
-        if abs(fit.get("power", 1.0) - self._power()) > 0.05:
-            return True  # Dauer und Rangfolge der Testlaeufe gelten fuer eine andere Kesselleistung
+        if abs(fit.get("power", 1.0) - self._power()) > 0.05 or (last and "replay" not in fit):
+            return True  # Dauer und Rangfolge der Testlaeufe gelten fuer ein anderes Kesselmodell
         return last is None or now.timestamp() - last >= FIT_EVERY.total_seconds()
 
     def prepare_fit(
@@ -828,7 +848,11 @@ class Learner:
         test = self.prepare_fit(
             now, plant_base, prior_minutes, groups, days=(last - since) / 86400 + WALL_DAYS, until=last + 1
         )
-        return {**source, "test": test, "since": since, "until": last}
+        result = {**source, "test": test, "since": since, "until": last}
+        if "values" in source:
+            result["curves"] = self._curves()
+            result["plant"] = self.plan_plant(plant_base)
+        return result
 
     def run_unseen(self, data: dict[str, Any] | None) -> dict[str, Any] | None:
         """Pruefung rechnen (ohne den Learner zu veraendern); Ergebnis fuer apply_fit."""
@@ -840,7 +864,16 @@ class Learner:
             if fitted is None:
                 return None
             values = fitted.values
-        return {"t": data["until"], "check": estimation.evaluate(data["test"], values, data["since"])}
+        result = {"t": data["until"], "check": estimation.evaluate(data["test"], values, data["since"])}
+        if "plant" in data:  # Aufheizphasen seither, mit den Werten von vorher
+            played = replay.Replay(data["test"], values, data["curves"], data["plant"])
+            result["heatups"] = [
+                {k: round(v, 2) if isinstance(v, float) else v for k, v in item.items()}
+                for phase in played.phases
+                if played.model.rows[phase.first]["t"] >= data["since"]
+                for item in played.compare(phase, data["plant"])
+            ]
+        return result
 
     def unseen_error(self, room: str | None, kind: str) -> tuple[float | None, int]:
         """Mittlerer Fehler ("idle" oder "heat") an unbekannten Stunden und Zahl der Vorhersagen;
@@ -886,6 +919,18 @@ class Learner:
             return None
         curves = {room: self.curve(room) for room, _ in result.names if room is not None}
         plant = PlantParams(e_buf=result.values[(None, "e_buf")], t_start=data.t_start, power=data.power)
+        played = replay.Replay(data, result.values, curves, plant)
+        tuned = played.fit()
+        replayed: dict[str, Any] = {"phases": len(played.phases)}
+        if tuned is not None:
+            before, plant = played.cost(plant), tuned
+            items = [item for phase in played.phases for item in played.compare(phase, plant)]
+            replayed |= {
+                "load": round(plant.load, 3), "e_buf": round(plant.e_buf, 3), "valve_lag": round(plant.valve_lag, 3),
+                "cost": round(played.cost(plant), 3), "cost_before": round(before, 3),
+                "ratios": replay.ratios(items),
+                "items": [{k: round(v, 2) if isinstance(v, float) else v for k, v in x.items()} for x in items],
+            }
         spread = {}
 
         def fitted(room: str) -> RoomParams:
@@ -900,16 +945,26 @@ class Learner:
                 3,
             )
         fitted_rooms = {room: fitted(room) for room in curves}
+        # Testlaeufe vom jetzigen Zustand aus (Temperaturen, Waende)
+        latest = data.rows[-1]["r"]
+        states = estimation.room_states(data.rows, {r: p for r, p in fitted_rooms.items() if p.c > 0}, data.changes)
+        start = {
+            room: {"temp": latest[room][0]} | states.get(room, {})
+            for room in fitted_rooms
+            if (latest.get(room) or [None])[0] is not None
+        }
         experiments = estimation.rank_experiments(
             result,
             curves,
             data.t_start,
             estimation.candidates_for(fitted_rooms),
             outside if outside is not None else 0.0,
+            start=start if start else 14.0,
             groups=data.groups,
-            power=data.power,
+            plant=plant,
         )
         return {
+            "replay": replayed,
             "power": data.power,
             "time": now.timestamp(),
             "values": {_key(name): round(value, 5) for name, value in result.values.items()},

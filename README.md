@@ -10,7 +10,7 @@ Raum (`CUTYPE=ROOM`). Die eingebaute CalDAV-Integration von Home Assistant
 gibt diese Information nicht weiter, deshalb fragt diese Integration
 Nextcloud direkt ab.
 
-> Stand: Version 0.10.2. Modell, Lernen und Planung sind mit Simulationen
+> Stand: Version 0.10.3. Modell, Lernen und Planung sind mit Simulationen
 > getestet, der Betrieb mit echten Thermostaten steht noch aus.
 
 ## Was die Steuerung macht
@@ -77,6 +77,17 @@ Nextcloud direkt ab.
   Attribut an den Sensoren und bestimmt den Sicherheitszuschlag
   (95 % der Aufheizdauern). Die Rechnung läuft im Hintergrund und dauert
   für einen Tag unter einer Sekunde.
+- **0.10.3: Laufdauer und Pünktlichkeit**
+  - Bei jeder Anpassung spielt die Steuerung die letzten gemessenen Aufheizphasen im
+    Modell nach (`replay.py`) und lernt daraus, wie viel Wärme die Räume ziehen, wie
+    lange der Puffer reicht und wie träge die Ventile öffnen. Damit rechnen Planung,
+    Aufheizdauer und Testlauf-Empfehlung. Saal, je Lauf ohne ihn angepasst: 190, 445 und
+    125 min, gemessen 150, 445 und 135 min, bisher 75, 930 und 85 min (Dezember 2026).
+  - Dauerten Aufheizphasen eines Raums länger als im Modell, steigt sein
+    Sicherheitsfaktor entsprechend (90-%-Quantil, höchstens 2).
+  - Vergleich je Phase: Attribut `nachgespielte_aufheizphasen` der „Modellanpassung“.
+  - Die Testlauf-Empfehlung rechnet ab den jetzigen Temperaturen statt ab 14 °C und
+    prüft auch „alle außer einem Raum“ für jeden Raum.
 - **0.10.2:** Planung, Aufheizdauer und Testlauf-Empfehlung rechnen mit der gemessenen
   Volllast des Kessels statt mit der Nennleistung (95-%-Quantil bei laufendem Kessel,
   ab 6 h Messung; Dezember 2026: 75 %, nie mehr). Der Lauf vom 28./29.12. dauerte
