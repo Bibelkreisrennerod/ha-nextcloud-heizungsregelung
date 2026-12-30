@@ -33,7 +33,7 @@ check("gemessen 75 %", lr.plant_params(P.PlantParams()).power == 0.75)
 now = datetime.fromtimestamp(lr.archive.last, timezone.utc)
 check("Anpassung rechnet damit", lr.prepare_fit(now, P.PlantParams(), PRIOR, GROUPS).power == 0.75)
 lr._quiet_since, lr._quiet_at = now - timedelta(hours=5), now
-lr.fit_state = {"time": now.timestamp() - 3600, "values": {}}
+lr.fit_state = {"time": now.timestamp() - 3600, "values": {}, "replay": {}}
 check("Stand mit 100 %: neu anpassen", lr.fit_due(now))
 lr.fit_state["power"] = 0.75
 check("danach wieder alle 12 h", not lr.fit_due(now))

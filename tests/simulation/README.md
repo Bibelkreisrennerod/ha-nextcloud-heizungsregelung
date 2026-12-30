@@ -20,6 +20,7 @@ lernen.
 | `test_radiators.py` | Heizkörper als Speicher, Fühler am Heizkörper (Werte aus den Messungen vom 18.–28.12.2026): Vorhersagefehler, Aufheizdauer, Mehranzeige der Fühler, derselbe Testlauf lohnt beim Wiederholen weniger (etwa 2 min); Rückgabewert 1 bei Fehlern |
 | `test_unseen.py` | Vorhersagefehler an unbekannten Stunden: Startwert ohne die letzten 3 Tage, danach die Stunden seit der letzten Anpassung, 14-Tage-Mittel, Rückfall auf die Lerndaten, Speichern, Fühlerwechsel (etwa 1 min); Rückgabewert 1 bei Fehlern |
 | `test_power.py` | Gemessene Volllast des Kessels: Bestimmung aus dem Archiv, Wirkung auf Aufheizdauer und Testläufe, Neuanpassung bei Änderung (wenige Sekunden) |
+| `test_replay.py` | Aufheizphasen nachspielen: Phasen finden, Dauern bekannter und einer unbekannten Phase, Sicherheitsfaktor, Speichern, Empfehlung ab den jetzigen Temperaturen (etwa 1 min) |
 | `test_problems.py` | Störungen: Kalender weg, Thermostat weg, Befehle schlagen fehl oder hängen, Sollwert nicht übernommen, Rückgabe wird nachgeholt, Fehler in Raum oder Takt; Rückgabewert 1 bei Fehlern |
 | `test_stokercloud.py` | Auswertung einer StokerCloud-Antwort wie vom Kessel der Gemeinde: Kesseltemperatur, Warmwasser-Ist (nicht die Schaltdifferenz), Leistung in kW und Prozent der Nennleistung |
 

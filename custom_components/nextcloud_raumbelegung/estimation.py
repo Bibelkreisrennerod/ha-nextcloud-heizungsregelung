@@ -1011,7 +1011,7 @@ def _simulate_run(
     heated: list[str],
     target: float,
     others: float,
-    start: float,
+    start: float | dict[str, dict[str, float]],
     outside: float,
     groups: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], float | None]:
@@ -1019,11 +1019,16 @@ def _simulate_run(
 
     Liefert (Messpunkte, Dauer bis alle warm in h). Der Lauf endet, wenn alle warm sind,
     spaetestens nach RUN_LIMIT_H (Dauer dann None); aufgezeichnet werden hoechstens
-    RUN_RECORD_H und danach AFTER_RUN_H Auskuehlen."""
+    RUN_RECORD_H und danach AFTER_RUN_H Auskuehlen. start: Temperatur ueberall oder je Raum
+    {"temp", "wall", "heat", "seen"} (Stand von jetzt)."""
     state = PlantState(plant.e_buf)
-    radiators = {r: Radiator(p, STEP_H) for r, p in rooms.items()}
-    air = {r: start for r in rooms}
-    walls = {r: start for r in rooms}
+    first = {r: start.get(r, {}) if isinstance(start, dict) else {"temp": start} for r in rooms}
+    radiators = {
+        r: Radiator(p, STEP_H, heat=first[r].get("heat"), seen=first[r].get("seen")) for r, p in rooms.items()
+    }
+    air = {r: first[r].get("temp", 14.0) - radiators[r].shown for r in rooms}
+    walls = {r: first[r].get("wall", air[r]) for r in rooms}
+    positions = {r: 0.0 for r in rooms}
     groups = groups or {}
     rows: list[dict[str, Any]] = []
     done = None
@@ -1047,8 +1052,9 @@ def _simulate_run(
         for room, params in rooms.items():
             setpoint = target if room in heated and not after else others
             hold = hold_opening(params, before[room], outside, exchange[room])
-            valves[room] = valve(setpoint, shown[room], params.curve, hold)
-        demands = [(rooms[r].demand(valves[r]), rooms[r].m) for r in rooms]
+            wanted = valve(setpoint, shown[room], params.curve, hold)
+            valves[room] = positions[room] = plant.follow(positions[room], wanted, STEP_H)
+        demands = [(plant.demand(rooms[r], valves[r], before[r]), rooms[r].m) for r in rooms]
         on = state.boiler_on and state.on_for >= plant.t_start
         _, share = plant_step(sum(d for d, _ in demands), plant, state, STEP_H)
         lack = shortage(demands, share)
@@ -1074,9 +1080,9 @@ def rank_experiments(
     outside: float,
     target: float = 21.0,
     others: float = 10.0,
-    start: float = 14.0,
+    start: float | dict[str, dict[str, float]] = 14.0,
     groups: dict[str, str] | None = None,
-    power: float = 1.0,
+    plant: PlantParams | None = None,
 ) -> list[dict[str, Any]]:
     """Moegliche Testlaeufe nach Informationsgewinn ordnen (D-optimal).
 
@@ -1096,7 +1102,7 @@ def rank_experiments(
     model = _Model(FitInput([], {}, None, t_start), names)
     rooms, e_buf = model.params(vector)
     rooms = {room: replace(params, curve=curves.get(room)) for room, params in rooms.items()}
-    plant = PlantParams(e_buf=e_buf, t_start=t_start, power=power)
+    plant = plant or PlantParams(e_buf=e_buf, t_start=t_start)
     tops = {room: max(max(params.curve or (1.0,)), 0.1) for room, params in rooms.items()}
     scale = (SIGMA_ASSUMED / max(SIGMA_MIN, result.rms)) ** 2 / CORRELATION
     ranked = []
@@ -1137,7 +1143,7 @@ def rank_experiments(
 
 def candidates_for(rooms: dict[str, RoomParams]) -> list[Candidate]:
     """Sinnvolle Testlaeufe: jeder Raum allein, der groesste (meiste Leistung)
-    mit jedem anderen, alle ausser dem groessten, alle zusammen."""
+    mit jedem anderen, alle ausser einem, alle zusammen."""
     if not rooms:
         return []
     load = {r: p.demand(max(p.curve or (1.0,))) for r, p in rooms.items()}
@@ -1145,7 +1151,7 @@ def candidates_for(rooms: dict[str, RoomParams]) -> list[Candidate]:
     result = [Candidate(f"{r} allein", [r]) for r in order]
     result += [Candidate(f"{order[0]} und {r}", [order[0], r]) for r in order[1:]]
     if len(order) >= 3:
-        result.append(Candidate(f"alle außer {order[0]}", order[1:]))
+        result += [Candidate(f"alle außer {r}", [x for x in order if x != r]) for r in order]
         result.append(Candidate("alle zusammen", order))
     return result
 

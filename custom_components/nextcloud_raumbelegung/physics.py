@@ -203,6 +203,24 @@ class PlantParams:
     p_max_kw: float = 30.0  # Dauerleistung in kW (nur fuer die Anzeige)
     # So viel davon liefert der Kessel unter Volllast wirklich (aus der gemessenen Leistung)
     power: float = 1.0
+    # Aus nachgespielten Aufheizphasen gelernt (replay.py, ab 0.10.3); Vorgaben = ohne:
+    load: float = 1.0  # so viel ziehen die Raeume wirklich, Vielfaches ihres w
+    valve_lag: float = 0.0  # h, Zeitkonstante, mit der die Ventile oeffnen
+    soft: float = 0.25  # unter diesem Anteil von e_buf wird der Vorlauf kaelter
+    uptake: bool = False  # ein warmer Raum zieht weniger (wie drive)
+
+    def demand(self, params: RoomParams, opening: float, air: float) -> float:
+        """Leistung, die ein Raum bei dieser Ventilstellung und Raumluft zieht."""
+        result = params.demand(opening) * self.load
+        if self.uptake and params.flow is not None:
+            result *= max(1.0 + (ROOM_REF - air) / WATER_SPAN, 0.1)
+        return result
+
+    def follow(self, current: float, wanted: float, dt: float) -> float:
+        """Ventilstellung nach dt Stunden: oeffnet verzoegert, schliesst sofort."""
+        if self.valve_lag <= 0 or wanted <= current:
+            return wanted
+        return current + (wanted - current) * (1.0 - math.exp(-dt / self.valve_lag))
 
 
 @dataclass
@@ -297,7 +315,7 @@ def plant_step(
         boiler = plant.power if state.boiler_on and state.on_for >= plant.t_start else 0.0
     # Je leerer der Puffer, desto kaelter der Vorlauf: im unteren Viertel
     # deckt er die Luecke zum Kessel nur noch anteilig.
-    quality = min(max(state.e / (0.25 * plant.e_buf), 0.0), 1.0) if plant.e_buf > 0 else 0.0
+    quality = min(max(state.e / (plant.soft * plant.e_buf), 0.0), 1.0) if plant.e_buf > 0 else 0.0
     if demand <= boiler:
         supply = demand
     else:
@@ -460,10 +478,12 @@ def solo_minutes(
     radiator = Radiator(params, dt, heat=heat, seen=seen)
     air = t_from - radiator.shown
     wall = air if wall is None else wall
+    position = 0.0
     while air + radiator.shown < t_to - REACH_TOLERANCE and minutes < limit:
         flux = params.c * (wall - air)
         opening = valve(t_to, air + radiator.shown, params.curve, hold_opening(params, air, outside, flux))
-        _, share = plant_step(params.demand(opening), plant, state, dt)
+        position = opening = plant.follow(position, opening, dt)
+        _, share = plant_step(plant.demand(params, opening, air), plant, state, dt)
         wall = wall_step(wall, air, params, dt)
         # allein: der Raum bekommt genau den Versorgungsanteil
         supply = share if params.flow is None else max(share + (ROOM_REF - air) / WATER_SPAN, 0.0)

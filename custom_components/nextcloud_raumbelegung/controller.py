@@ -526,6 +526,10 @@ class HeatingController:
         nominal = self._boiler_nominal_kw()
         return self.learner.plant_params(PlantParams(p_max_kw=nominal))
 
+    def plan_plant(self) -> PlantParams:
+        """Wie plant_params, dazu gelernt aus nachgespielten Aufheizphasen (fuer Vorhersagen)."""
+        return self.learner.plan_plant(PlantParams(p_max_kw=self._boiler_nominal_kw()))
+
     @callback
     def resume(self, room: str | None) -> None:
         """Automatik wieder an: vorhandene Sollwerte nicht als Handverstellung werten."""
@@ -682,7 +686,7 @@ class HeatingController:
         """
         ahead = [v for t, v in self._forecast if now <= t <= now + timedelta(hours=24)]
         outside = min(ahead) if ahead else (self._outside_now() or 0.0)
-        plant = self.plant_params()
+        plant = self.plan_plant()
         longest = 0.0
         for room in rooms:
             if not self._climates(room)[0]:
@@ -1728,8 +1732,13 @@ class HeatingController:
     ) -> None:
         inputs = self._plan_inputs(now, infos, setback)
         self._inputs = {i.name: i for i in inputs}
-        plant = self.plant_params()
+        plant = self.plan_plant()
         state = (self.gauge or PlantState(plant.e_buf)).copy()
+        level = tank_level(self._tank())
+        if plant.uptake and level is not None:  # Anfang wie beim Nachspielen: der Speicherfuehler
+            state.e = plant.e_buf * level
+        else:
+            state.e = min(state.e, plant.e_buf)
         outside_at = self._outside_function(outside if outside is not None else 0.0)
         signature = (
             plan_signature(inputs, now),
@@ -2112,7 +2121,7 @@ class HeatingController:
 
     def _room_status(self, room: str, state: RoomState, info: dict[str, Any], desired: float | None) -> dict[str, Any]:
         params = self.room_params(room)
-        plant = self.plant_params()
+        plant = self.plan_plant()
         plan = self._room_plan(room)
         stats = self.learner.room_stats(room)
         upcoming = info["upcoming"]
@@ -2192,6 +2201,35 @@ class HeatingController:
             "history": self.history.get(room, []),
         }
 
+    def _replay_summary(self) -> dict[str, Any] | None:
+        """Aufheizphasen im Modell gegen die Messung; "vorher_unbekannt" kannte das Modell noch nicht."""
+        played = (self.learner.fit_state or {}).get("replay")
+        if not played:
+            return None
+
+        def rows(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return [
+                {
+                    "beginn": _local(datetime.fromtimestamp(x["t"], tz=dt_util.UTC)),
+                    "raum": x["room"],
+                    "gemessen_min": x["real"],
+                    "modell_min": x["model"],
+                    "beobachtet_min": x["observed"],
+                }
+                for x in items[-40:]
+            ]
+
+        return {
+            "phasen": played["phases"],
+            "waermebedarf_faktor": played.get("load"),
+            "puffer_kessel_stunden": played.get("e_buf"),
+            "ventile_oeffnen_min": None if played.get("valve_lag") is None else round(60 * played["valve_lag"]),
+            "abweichung": played.get("cost"),
+            "abweichung_ohne": played.get("cost_before"),
+            "dauern": rows(played.get("items") or []),
+            "vorher_unbekannt": rows([x for item in self.learner.unseen for x in item.get("heatups") or []]),
+        }
+
     def _compare_summary(self) -> dict[str, Any] | None:
         state = self.learner.compare_state
         if not state:
@@ -2264,6 +2302,7 @@ class HeatingController:
             "archiv_tage": round(self.learner.archive.days(), 1),
             "archiv_messpunkte": len(self.learner.archive),
             "fenstervergleich": self._compare_summary(),
+            "nachgespielt": self._replay_summary(),
             "unbekannte_stunden": {
                 "heizen_k": self.learner.unseen_error(None, "heat")[0],
                 "ohne_heizen_k": self.learner.unseen_error(None, "idle")[0],
