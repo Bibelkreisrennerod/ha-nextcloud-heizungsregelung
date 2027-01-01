@@ -51,7 +51,7 @@ class Problem(StatusEntity, BinarySensorEntity):
 
 
 class HeatingDemand(StatusEntity, BinarySensorEntity):
-    """An, wenn die Steuerung den Raum gerade auf Komforttemperatur haelt oder aufheizt.
+    """An, wenn die Steuerung deutlich mehr als die Absenkung vorgibt (targets.is_heating).
 
     Bewusst ohne Geraeteklasse: "heat" wuerde als "Heiss/Normal" angezeigt.
     Die Zustandsnamen kommen aus den Uebersetzungen (Heizen/Abgesenkt).

@@ -51,6 +51,8 @@ PRIOR_PREHEAT_MIN = 120.0
 EARLY_MINUTES = 15  # Raum soll so viele Minuten vor Terminbeginn warm sein
 REACHED_TOLERANCE = 0.5  # "warm" = Komforttemperatur minus diese Kelvin
 SETPOINT_TOLERANCE = 0.25
+HEATING_ABOVE_SETBACK = 2.0  # K: ab so viel ueber der Absenkung zeigt "Heizbedarf" Heizen ...
+HEATING_BELOW_COMFORT = 1.0  # ... oder ab so viel unter der Komforttemperatur, wenn das niedriger ist
 MIN_COMMAND_GAP = timedelta(minutes=3)  # je Raum, schont das Funkkontingent
 COMMAND_RETRY_WINDOW = timedelta(minutes=15)  # so lange gilt ein nicht angekommener Befehl als unserer
 MAX_COMMANDS_PER_HOUR = 30  # Obergrenze, wenn der Access Point keinen Duty Cycle meldet

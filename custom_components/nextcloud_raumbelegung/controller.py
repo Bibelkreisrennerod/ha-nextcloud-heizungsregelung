@@ -115,7 +115,7 @@ from .planning import (
     setpoint_at,
 )
 from .stokercloud import StokerCloudClient, StokerCloudError, StokerData
-from .targets import EventTags, Rule, RuleError, Target, event_target, parse_event_tags, parse_rules
+from .targets import EventTags, Rule, RuleError, Target, event_target, is_heating, parse_event_tags, parse_rules
 
 _LOGGER = logging.getLogger(__name__)
 STORE_VERSION = 1
@@ -2140,7 +2140,7 @@ class HeatingController:
         return {
             "solo": None if solo is None or solo >= 24 * 60 else round(solo),
             "mode": info.get("mode"),
-            "demand": desired is not None and desired >= info["comfort"] - SETPOINT_TOLERANCE,
+            "demand": is_heating(desired, info["comfort"], self.setting(None, "setback")),
             "temp": info["temp"],
             "offset": info.get("offset"),
             "desired": desired,
