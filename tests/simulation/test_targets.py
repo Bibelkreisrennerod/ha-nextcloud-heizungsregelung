@@ -142,6 +142,21 @@ check("10:15 Gottesdienst, Aufheizen für 11 Uhr läuft", at(10, 15), 22.0)
 check("11:30 zweiter Termin", at(11, 30), 22.0)
 check("14:00 dazwischen", at(14), 14.0)
 check("18:30 dritter Termin", at(18, 30), 20.0)
+# Anzeige "Heizbedarf" (ab 0.10.5): (Sollwert, Komfort, Absenkung) -> Heizen?
+for label, args, expected in (
+    ("Kalibrierlauf auf 18", (18.0, 20.0, 14.0), True),
+    ("Regel Saal 18,5", (18.5, 20.0, 14.0), True),
+    ("genau 2 K ueber der Absenkung", (16.0, 20.0, 14.0), True),
+    ("1,5 K ueber der Absenkung", (15.5, 20.0, 14.0), False),
+    ("Absenkung", (14.0, 20.0, 14.0), False),
+    ("andere Raeume im Kalibrierlauf", (10.0, 20.0, 14.0), False),
+    ("Steuerung aus", (None, 20.0, 14.0), False),
+    ("dicht beisammen: 1 K unter Komfort", (15.0, 16.0, 14.0), True),
+    ("dicht beisammen: Absenkung", (14.0, 16.0, 14.0), False),
+    ("Komfort nur 0,5 K darueber", (14.5, 14.5, 14.0), True),
+    ("Komfort nur 0,5 K darueber: Absenkung", (14.0, 14.5, 14.0), False),
+):
+    check("Heizbedarf: " + label, T.is_heating(*args), expected)
 check("ohne targets gilt comfort", PL.RoomInput(name="x", params=params, temp=19, comfort=21, setback=14).target(3), 21)
 
 print("Fehler:", failures if failures else "keine")

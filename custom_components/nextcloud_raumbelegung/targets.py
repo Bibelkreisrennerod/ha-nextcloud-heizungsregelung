@@ -30,6 +30,8 @@ from dataclasses import dataclass, field
 import re
 from typing import Iterable
 
+from .const import HEATING_ABOVE_SETBACK, HEATING_BELOW_COMFORT, SETPOINT_TOLERANCE
+
 MIN_TARGET = 15.0
 MAX_TARGET = 25.0
 MAX_RELATIVE = 5.0
@@ -257,3 +259,16 @@ def event_target(
         if rule.matches(room, texts):
             return Target(rule.value.apply(comfort), "Regel", rule.line)
     return Target(round(comfort, 2), "Raum")
+
+
+def is_heating(desired: float | None, comfort: float, setback: float) -> bool:
+    """Anzeige "Heizbedarf": Gibt die Steuerung deutlich mehr als die Absenkung vor?
+
+    Ab 2 K ueber der Absenkung oder 1 K unter der Komforttemperatur, das Niedrigere zaehlt:
+    Regeln ("Gottesdienst @ Saal = -1,5 K") und Kalibrierlaeufe heizen auch auf weniger als
+    die Komforttemperatur. Die Absenkung selbst ist nie Heizen.
+    """
+    if desired is None:
+        return False
+    limit = max(min(setback + HEATING_ABOVE_SETBACK, comfort - HEATING_BELOW_COMFORT), setback + 0.5)
+    return desired >= limit - SETPOINT_TOLERANCE

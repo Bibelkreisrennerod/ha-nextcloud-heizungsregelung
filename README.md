@@ -10,7 +10,7 @@ Raum (`CUTYPE=ROOM`). Die eingebaute CalDAV-Integration von Home Assistant
 gibt diese Information nicht weiter, deshalb fragt diese Integration
 Nextcloud direkt ab.
 
-> Stand: Version 0.10.4. Modell, Lernen und Planung sind mit Simulationen
+> Stand: Version 0.10.5. Modell, Lernen und Planung sind mit Simulationen
 > getestet, der Betrieb mit echten Thermostaten steht noch aus.
 
 ## Was die Steuerung macht
@@ -77,6 +77,10 @@ Nextcloud direkt ab.
   Attribut an den Sensoren und bestimmt den Sicherheitszuschlag
   (95 % der Aufheizdauern). Die Rechnung läuft im Hintergrund und dauert
   für einen Tag unter einer Sekunde.
+- **0.10.5:** „Heizbedarf“ zeigt „Heizen“, sobald die Steuerung mindestens 2 °C über der
+  Absenktemperatur vorgibt (oder 1 °C unter der Komforttemperatur, falls das niedriger
+  ist). Bisher fehlte die Anzeige, wenn ein Kalibrierlauf oder eine
+  Regel unter der Komforttemperatur blieb.
 - **0.10.4:** „Neu konfigurieren“ kann auch das Konto wechseln (andere Nextcloud oder
   anderer Benutzer). Gelernte Werte, Einstellungen und Messpunkte bleiben erhalten.
 - **0.10.3: Laufdauer und Pünktlichkeit**
@@ -438,7 +442,7 @@ Je Raum ein Gerät:
 
 | Entität | Bedeutung |
 | --- | --- |
-| Heizbedarf | An, solange die Steuerung den Raum aufheizt, warm hält oder ein Termin läuft |
+| Heizbedarf | An, solange die Steuerung mindestens 2 °C über der Absenktemperatur vorgibt, oder 1 °C unter der Komforttemperatur, falls das niedriger ist (aufheizen, warm halten, Kalibrierlauf) |
 | Belegt | An, solange laut Kalender ein Termin läuft |
 | Sollwert Steuerung | Was die Steuerung gerade vorgibt, auch Zwischenwerte; Attribut Betriebsart |
 | Geplanter Heizstart | Beginn von Vorstufe oder Komfort; Attribute mit beiden Zeiten und Frist |

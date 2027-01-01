@@ -16,7 +16,7 @@ EXPLANATIONS: dict[str, str] = {
         "Zahl zuerst warm; Räume mit größerer Zahl müssen notfalls warten."
     ),
     # Raum: Zustand und Plan
-    "heating_demand": "An, solange die Steuerung den Raum aufheizt oder warm hält (Komfort-Sollwert). Attribut „zieltemperatur“: Ziel des laufenden oder nächsten Termins, „ziel_grund“ sagt, woher es kommt (Regel, Angabe im Termin oder Komforttemperatur des Raums).",
+    "heating_demand": "An, solange die Steuerung einen Sollwert von mindestens 2 °C über der Absenktemperatur vorgibt, oder 1 °C unter der Komforttemperatur, falls das niedriger ist (aufheizen, warm halten, Kalibrierlauf). Heizen über das Homematic-Profil zählt nicht. Attribut „zieltemperatur“: Ziel des laufenden oder nächsten Termins, „ziel_grund“ sagt, woher es kommt (Regel, Angabe im Termin oder Komforttemperatur des Raums).",
     "occupied": "An während eines Termins im Nextcloud-Kalender, der diesen Raum belegt. Unbekannt, solange kein aktueller Kalenderstand vorliegt.",
     "room_temperature": "Gemessene Raumtemperatur, gemittelt über die Heizgruppen des Raums. Misst nur ein Thermostat "
     "am Heizkörper, zeigt es beim Heizen dessen Wärme mit an. „raumluft_geschaetzt“: so warm ist der Raum laut Modell "
